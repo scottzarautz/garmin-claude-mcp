@@ -2,6 +2,7 @@ import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
+import { garminDaily } from "./garmin";
 
 const BASE = "https://intervals.icu/api/v1";
 
@@ -98,6 +99,41 @@ export class MyMCP extends McpAgent {
           body: JSON.stringify(body),
         });
         return { content: [{ type: "text", text: JSON.stringify(data) }] };
+      },
+    );
+
+    this.server.tool(
+      "updateWellness",
+      {
+        date: z.string().describe("YYYY-MM-DD"),
+        kcalConsumed: z.number().optional().describe("Calories eaten that day"),
+        carbohydrates: z.number().optional().describe("Grams of carbohydrate eaten"),
+        protein: z.number().optional().describe("Grams of protein eaten"),
+        fatTotal: z.number().optional().describe("Grams of fat eaten"),
+        weight: z.number().optional().describe("Body weight in kg"),
+        comments: z.string().optional(),
+      },
+      async ({ date, ...fields }) => {
+        const body: Record<string, unknown> = { id: date };
+        for (const [k, v] of Object.entries(fields)) if (v !== undefined) body[k] = v;
+        const data = await this.icu(`/athlete/${athlete}/wellness/${date}`, { method: "PUT", body: JSON.stringify(body) });
+        return { content: [{ type: "text", text: JSON.stringify(data) }] };
+      },
+    );
+
+    this.server.tool(
+      "getGarminDaily",
+      {
+        days: z.number().optional().describe("How many days back including today, default 1, max 14"),
+      },
+      async ({ days = 1 }) => {
+        const n = Math.min(14, Math.max(1, Math.round(days)));
+        const out = [];
+        for (let i = 0; i < n; i++) {
+          const d = new Date(Date.now() + 3600000 - i * 86400000).toISOString().slice(0, 10);
+          out.push(await garminDaily(this.env as any, d));
+        }
+        return { content: [{ type: "text", text: JSON.stringify(out) }] };
       },
     );
 
