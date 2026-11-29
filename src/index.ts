@@ -2,7 +2,7 @@ import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
-import { garminDaily } from "./garmin";
+import { garminDaily, garminSleep } from "./garmin";
 
 const BASE = "https://intervals.icu/api/v1";
 
@@ -133,6 +133,54 @@ export class MyMCP extends McpAgent {
           const d = new Date(Date.now() + 3600000 - i * 86400000).toISOString().slice(0, 10);
           out.push(await garminDaily(this.env as any, d));
         }
+        return { content: [{ type: "text", text: JSON.stringify(out) }] };
+      },
+    );
+
+    this.server.tool(
+      "getGarminSleep",
+      { days: z.number().optional().describe("Nights back including last night, default 1, max 14") },
+      async ({ days = 1 }) => {
+        const n = Math.min(14, Math.max(1, Math.round(days)));
+        const out = [];
+        for (let i = 0; i < n; i++) {
+          const d = new Date(Date.now() + 3600000 - i * 86400000).toISOString().slice(0, 10);
+          out.push(await garminSleep(this.env as any, d));
+        }
+        return { content: [{ type: "text", text: JSON.stringify(out) }] };
+      },
+    );
+
+    this.server.tool(
+      "getActivityStreams",
+      {
+        activityId: z.string().describe("Activity ID from getRecentActivities, e.g. i215587371"),
+        points: z.number().optional().describe("Max points to return, default 400, max 1500"),
+      },
+      async ({ activityId, points = 400 }) => {
+        const n = Math.min(1500, Math.max(50, Math.round(points)));
+        const raw = await this.icu(`/activity/${encodeURIComponent(activityId)}/streams?types=latlng,altitude,distance,watts,heartrate`);
+        const by: Record<string, any> = {};
+        for (const s of raw as any[]) by[s.type] = s;
+        const len = by.distance?.data?.length ?? by.altitude?.data?.length ?? 0;
+        const step = Math.max(1, Math.ceil(len / n));
+        const pick = (a?: number[]) => (a ? Array.from({ length: Math.ceil(a.length / step) }, (_, i) => a[i * step]) : []);
+        const avg = (a?: number[]) =>
+          a ? Array.from({ length: Math.ceil(a.length / step) }, (_, i) => {
+                const w = a.slice(i * step, i * step + step).filter((v) => v != null);
+                return w.length ? Math.round(w.reduce((x, y) => x + y, 0) / w.length) : null;
+              }) : [];
+        const r1 = (v: number | null, k: number) => (v == null ? null : Math.round(v * k) / k);
+        const out = {
+          activityId,
+          points: Math.ceil(len / step),
+          km: pick(by.distance?.data).map((v) => r1(v / 1000, 100)),
+          alt: pick(by.altitude?.data).map((v) => r1(v, 1)),
+          lat: pick(by.latlng?.data).map((v) => r1(v, 100000)),
+          lng: pick(by.latlng?.data2).map((v) => r1(v, 100000)),
+          watts: avg(by.watts?.data),
+          hr: avg(by.heartrate?.data),
+        };
         return { content: [{ type: "text", text: JSON.stringify(out) }] };
       },
     );
