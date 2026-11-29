@@ -2,7 +2,7 @@ import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
-import { garminDaily, garminSleep, garminCreateWorkout, garminSetWeight, garminAddHydration } from "./garmin";
+import { garminDaily, garminSleep, garminCreateWorkout, garminSetWeight, garminAddHydration, garminActivity } from "./garmin";
 
 const BASE = "https://intervals.icu/api/v1";
 
@@ -159,7 +159,7 @@ export class MyMCP extends McpAgent {
       },
       async ({ activityId, points = 400 }) => {
         const n = Math.min(1500, Math.max(50, Math.round(points)));
-        const raw = await this.icu(`/activity/${encodeURIComponent(activityId)}/streams?types=latlng,altitude,distance,watts,heartrate`);
+        const raw = await this.icu(`/activity/${encodeURIComponent(activityId)}/streams?types=time,latlng,altitude,distance,watts,heartrate,cadence,temp`);
         const by: Record<string, any> = {};
         for (const s of raw as any[]) by[s.type] = s;
         const len = by.distance?.data?.length ?? by.altitude?.data?.length ?? 0;
@@ -171,6 +171,23 @@ export class MyMCP extends McpAgent {
                 return w.length ? Math.round(w.reduce((x, y) => x + y, 0) / w.length) : null;
               }) : [];
         const r1 = (v: number | null, k: number) => (v == null ? null : Math.round(v * k) / k);
+        // best average power over fixed durations, from the full-resolution stream (1 s samples)
+        const w: number[] = (by.watts?.data ?? []).map((v: number | null) => v ?? 0);
+        const best = (sec: number) => {
+          if (w.length < sec) return null;
+          let sum = 0, mx = 0;
+          for (let i = 0; i < w.length; i++) {
+            sum += w[i];
+            if (i >= sec) sum -= w[i - sec];
+            if (i >= sec - 1 && sum > mx) mx = sum;
+          }
+          return Math.round(mx / sec);
+        };
+        const cad: number[] = (by.cadence?.data ?? []).filter((v: number | null) => v != null && v > 0);
+        const bands = [[0, 60], [60, 70], [70, 80], [80, 90], [90, 999]].map(([lo, hi]) => ({
+          rpm: hi === 999 ? `${lo}+` : `${lo}-${hi}`,
+          share: cad.length ? Math.round((cad.filter((v) => v >= lo && v < hi).length / cad.length) * 100) : 0,
+        }));
         const out = {
           activityId,
           points: Math.ceil(len / step),
@@ -180,8 +197,21 @@ export class MyMCP extends McpAgent {
           lng: pick(by.latlng?.data2).map((v) => r1(v, 100000)),
           watts: avg(by.watts?.data),
           hr: avg(by.heartrate?.data),
+          cad: avg(by.cadence?.data),
+          temp: avg(by.temp?.data),
+          bestPower: { s5: best(5), m1: best(60), m5: best(300), m20: best(1200), m60: best(3600) },
+          cadence: { avg: cad.length ? Math.round(cad.reduce((x, y) => x + y, 0) / cad.length) : null, bands },
         };
         return { content: [{ type: "text", text: JSON.stringify(out) }] };
+      },
+    );
+
+    this.server.tool(
+      "getGarminActivity",
+      { garminId: z.string().describe("Garmin activity ID (external_id in intervals.icu activities)") },
+      async ({ garminId }) => {
+        const r = await garminActivity(this.env as any, garminId);
+        return { content: [{ type: "text", text: JSON.stringify(r) }] };
       },
     );
 
