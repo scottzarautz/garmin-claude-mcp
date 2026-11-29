@@ -401,3 +401,34 @@ export async function garminAddHydration(env: GarminEnv, date: string, ml: numbe
   const r = await apiSend(env, "PUT", "/usersummary-service/usersummary/hydration/log", body);
   return { ok: true, date, ml, totalMl: r?.valueInML ?? null, goalMl: r?.goalInML ?? null };
 }
+
+export async function garminActivity(env: GarminEnv, id: string) {
+  const [a, d] = await Promise.all([
+    api(env, `/activity-service/activity/${encodeURIComponent(id)}`),
+    api(env, `/activity-service/activity/${encodeURIComponent(id)}/details?maxChartSize=300&maxPolylineSize=0`).catch(() => null),
+  ]);
+  const s = a?.summaryDTO ?? {};
+  let pc: number[] = [];
+  if (d?.metricDescriptors && d?.activityDetailMetrics) {
+    const ix = d.metricDescriptors.find((m: any) => m.key === "directPerformanceCondition")?.metricsIndex;
+    if (ix != null) pc = d.activityDetailMetrics.map((m: any) => m.metrics?.[ix]).filter((v: any) => v != null);
+  }
+  return {
+    garminId: id,
+    name: a?.activityName ?? null,
+    aerobicTE: s.trainingEffect ?? null,
+    anaerobicTE: s.anaerobicTrainingEffect ?? null,
+    teLabel: s.trainingEffectLabel ?? null,
+    aerobicMsg: s.aerobicTrainingEffectMessage ?? null,
+    anaerobicMsg: s.anaerobicTrainingEffectMessage ?? null,
+    np: s.normalizedPower ?? null,
+    maxPower20: s.maxPowerTwentyMinutes ?? null,
+    maxPower: s.maxPower ?? null,
+    avgCadence: s.averageBikeCadence ?? null,
+    maxCadence: s.maxBikeCadence ?? null,
+    grit: s.grit ?? null,
+    flow: s.avgFlow ?? null,
+    kcal: s.calories ?? null,
+    performanceCondition: pc.length ? { first: pc[0], last: pc[pc.length - 1], min: Math.min(...pc), max: Math.max(...pc) } : null,
+  };
+}
