@@ -241,3 +241,33 @@ export async function garminDaily(env: GarminEnv, date: string) {
     updated: Date.now(),
   };
 }
+
+export async function garminSleep(env: GarminEnv, date: string) {
+  const name = await displayName(env);
+  const r = await api(env, `/wellness-service/wellness/dailySleepData/${name}?date=${date}&nonSleepBufferMinutes=60`);
+  const d = r?.dailySleepDTO ?? {};
+  const t0 = d.sleepStartTimestampGMT ?? (r?.sleepLevels?.[0] ? Date.parse(r.sleepLevels[0].startGMT + "Z") : null);
+  const levels = (r?.sleepLevels ?? []).map((l: any) => {
+    const s = Date.parse(l.startGMT + "Z"), e = Date.parse(l.endGMT + "Z");
+    return [t0 ? Math.round((s - t0) / 60000) : 0, Math.round((e - s) / 60000), l.activityLevel];
+  });
+  return {
+    date,
+    total: d.sleepTimeSeconds ?? null,
+    deep: d.deepSleepSeconds ?? null,
+    light: d.lightSleepSeconds ?? null,
+    rem: d.remSleepSeconds ?? null,
+    awake: d.awakeSleepSeconds ?? null,
+    start: d.sleepStartTimestampLocal ?? null,
+    end: d.sleepEndTimestampLocal ?? null,
+    score: d.sleepScores?.overall?.value ?? null,
+    quality: d.sleepScores?.overall?.qualifierKey ?? null,
+    avgStress: d.avgSleepStress ?? null,
+    resp: d.averageRespirationValue ?? null,
+    hrv: r?.avgOvernightHrv ?? null,
+    hrvStatus: r?.hrvStatus ?? null,
+    bbChange: r?.bodyBatteryChange ?? null,
+    rhr: r?.restingHeartRate ?? null,
+    levels,
+  };
+}
