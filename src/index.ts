@@ -2,7 +2,7 @@ import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
-import { garminDaily, garminSleep, garminCreateWorkout, garminSetWeight } from "./garmin";
+import { garminDaily, garminSleep, garminCreateWorkout, garminSetWeight, garminAddHydration } from "./garmin";
 
 const BASE = "https://intervals.icu/api/v1";
 
@@ -219,6 +219,15 @@ export class MyMCP extends McpAgent {
       { date: z.string().describe("YYYY-MM-DD"), kg: z.number().describe("Body weight in kg") },
       async ({ date, kg }) => {
         const r = await garminSetWeight(this.env as any, date, kg);
+        return { content: [{ type: "text", text: JSON.stringify(r) }] };
+      },
+    );
+
+    this.server.tool(
+      "addGarminHydration",
+      { date: z.string().describe("YYYY-MM-DD"), ml: z.number().describe("Millilitres to add (negative to subtract)") },
+      async ({ date, ml }) => {
+        const r = await garminAddHydration(this.env as any, date, ml);
         return { content: [{ type: "text", text: JSON.stringify(r) }] };
       },
     );
