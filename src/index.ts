@@ -2,7 +2,7 @@ import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
-import { garminDaily, garminSleep } from "./garmin";
+import { garminDaily, garminSleep, garminCreateWorkout, garminSetWeight } from "./garmin";
 
 const BASE = "https://intervals.icu/api/v1";
 
@@ -182,6 +182,44 @@ export class MyMCP extends McpAgent {
           hr: avg(by.heartrate?.data),
         };
         return { content: [{ type: "text", text: JSON.stringify(out) }] };
+      },
+    );
+
+    this.server.tool(
+      "createGarminWorkout",
+      {
+        name: z.string().describe("Workout name shown on the watch"),
+        date: z.string().optional().describe("YYYY-MM-DD to schedule it in the Garmin Connect calendar"),
+        sport: z.enum(["strength", "cardio"]).optional().describe("strength (default) or cardio"),
+        description: z.string().optional(),
+        steps: z
+          .array(
+            z.object({
+              kind: z.enum(["warmup", "work", "rest", "cooldown"]),
+              minutes: z.number().optional(),
+              seconds: z.number().optional(),
+              reps: z.number().optional(),
+              sets: z.number().optional(),
+              restSeconds: z.number().optional(),
+              category: z.string().optional().describe("Garmin exercise category, e.g. INDOOR_BIKE, ROW, ELLIPTICAL, STAIR_STEPPER, RUN_INDOOR, SQUAT, DEADLIFT, LUNGE, HIP_RAISE, PLANK, CALF_RAISE, PULL_UP, BENCH_PRESS, LEG_CURL"),
+              exercise: z.string().optional().describe("Garmin exercise name, e.g. STATIONARY_BIKE, INDOOR_ROW, ELLIPTICAL, STAIR_STEPPER, TREADMILL, GOBLET_SQUAT, LEG_PRESS, ROMANIAN_DEADLIFT, BARBELL_HIP_THRUST_WITH_BENCH, STEP_UP, DUMBBELL_ROW, SEATED_CABLE_ROW, LAT_PULLDOWN, LEG_CURL, PLANK, SIDE_PLANK, STANDING_CALF_RAISE"),
+              note: z.string().optional(),
+            }),
+          )
+          .min(1),
+      },
+      async ({ name, date, sport, description, steps }) => {
+        const r = await garminCreateWorkout(this.env as any, name, steps as any, { sport, description, date });
+        return { content: [{ type: "text", text: JSON.stringify(r) }] };
+      },
+    );
+
+    this.server.tool(
+      "setGarminWeight",
+      { date: z.string().describe("YYYY-MM-DD"), kg: z.number().describe("Body weight in kg") },
+      async ({ date, kg }) => {
+        const r = await garminSetWeight(this.env as any, date, kg);
+        return { content: [{ type: "text", text: JSON.stringify(r) }] };
       },
     );
 
