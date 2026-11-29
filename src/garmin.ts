@@ -387,3 +387,17 @@ export async function garminSetWeight(env: GarminEnv, date: string, kg: number) 
   await apiSend(env, "POST", "/weight-service/user-weight", { dateTimestamp: local, gmtTimestamp: gmt, unitKey: "kg", sourceType: "MANUAL", value: kg });
   return { ok: true, date, kg };
 }
+
+export async function garminAddHydration(env: GarminEnv, date: string, ml: number) {
+  let pid = await env.OAUTH_KV.get("garmin:profileId");
+  if (!pid) {
+    const p = await api(env, "/userprofile-service/socialProfile");
+    pid = p?.profileId ? String(p.profileId) : "";
+    if (pid) await env.OAUTH_KV.put("garmin:profileId", pid, { expirationTtl: 30 * 86400 });
+  }
+  const now = new Date(Date.now() + 3600000).toISOString().slice(11, 19);
+  const body: Record<string, unknown> = { calendarDate: date, timestampLocal: `${date}T${now}.0`, valueInML: ml };
+  if (pid) body.userProfileId = Number(pid);
+  const r = await apiSend(env, "PUT", "/usersummary-service/usersummary/hydration/log", body);
+  return { ok: true, date, ml, totalMl: r?.valueInML ?? null, goalMl: r?.goalInML ?? null };
+}
