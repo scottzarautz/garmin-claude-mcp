@@ -271,3 +271,119 @@ export async function garminSleep(env: GarminEnv, date: string) {
     levels,
   };
 }
+
+async function apiSend(env: GarminEnv, method: string, path: string, body?: unknown) {
+  const call = async (tok: string) =>
+    fetch(`${API}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${tok}`,
+        "User-Agent": UA_APP,
+        "DI-Backend": "connectapi.garmin.com",
+        "Content-Type": "application/json",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  let r = await call(await accessToken(env));
+  if (r.status === 401) {
+    await env.OAUTH_KV.delete(KV_O2);
+    r = await call(await accessToken(env));
+  }
+  const text = await r.text();
+  if (!r.ok) throw new Error(`Garmin ${r.status} en ${path.split("?")[0]}: ${text.slice(0, 200)}`);
+  try {
+    return text ? JSON.parse(text) : { ok: true };
+  } catch {
+    return { ok: true };
+  }
+}
+
+export type WorkoutStep = {
+  kind: "warmup" | "work" | "rest" | "cooldown";
+  minutes?: number;
+  seconds?: number;
+  reps?: number;
+  sets?: number;
+  restSeconds?: number;
+  category?: string;
+  exercise?: string;
+  note?: string;
+};
+
+const STEP_TYPE: Record<string, [number, string]> = {
+  warmup: [1, "warmup"],
+  cooldown: [2, "cooldown"],
+  work: [3, "interval"],
+  rest: [5, "rest"],
+};
+
+export async function garminCreateWorkout(
+  env: GarminEnv,
+  name: string,
+  steps: WorkoutStep[],
+  opts: { sport?: "strength" | "cardio"; description?: string; date?: string } = {},
+) {
+  const sport = opts.sport === "cardio" ? { sportTypeId: 6, sportTypeKey: "cardio_training" } : { sportTypeId: 5, sportTypeKey: "strength_training" };
+  let order = 0;
+  let child = 0;
+  const exec = (s: WorkoutStep, kind: string, childId: number | null) => {
+    const secs = Math.round((s.minutes ?? 0) * 60 + (s.seconds ?? 0));
+    const byReps = kind === "work" && s.reps && !secs;
+    const [id, key] = STEP_TYPE[kind] ?? STEP_TYPE.work;
+    return {
+      type: "ExecutableStepDTO",
+      stepOrder: ++order,
+      stepType: { stepTypeId: id, stepTypeKey: key },
+      childStepId: childId,
+      description: s.note ?? null,
+      endCondition: byReps
+        ? { conditionTypeId: 10, conditionTypeKey: "reps" }
+        : secs
+          ? { conditionTypeId: 2, conditionTypeKey: "time" }
+          : { conditionTypeId: 1, conditionTypeKey: "lap.button" },
+      endConditionValue: byReps ? s.reps : secs || null,
+      targetType: { workoutTargetTypeId: 1, workoutTargetTypeKey: "no.target" },
+      category: kind === "rest" ? null : (s.category ?? null),
+      exerciseName: kind === "rest" ? null : (s.exercise ?? null),
+    };
+  };
+  const workoutSteps: any[] = [];
+  for (const s of steps) {
+    if (s.kind === "work" && (s.sets ?? 1) > 1) {
+      child++;
+      const g: any = {
+        type: "RepeatGroupDTO",
+        stepOrder: ++order,
+        stepType: { stepTypeId: 6, stepTypeKey: "repeat" },
+        childStepId: child,
+        numberOfIterations: s.sets,
+        smartRepeat: false,
+        endCondition: { conditionTypeId: 7, conditionTypeKey: "iterations" },
+        endConditionValue: s.sets,
+        workoutSteps: [] as any[],
+      };
+      g.workoutSteps.push(exec(s, "work", child));
+      if (s.restSeconds) g.workoutSteps.push(exec({ kind: "rest", seconds: s.restSeconds }, "rest", child));
+      workoutSteps.push(g);
+    } else {
+      workoutSteps.push(exec(s, s.kind, null));
+      if (s.kind === "work" && s.restSeconds) workoutSteps.push(exec({ kind: "rest", seconds: s.restSeconds }, "rest", null));
+    }
+  }
+  const w = await apiSend(env, "POST", "/workout-service/workout", {
+    workoutName: name.slice(0, 80),
+    description: opts.description ?? null,
+    sportType: sport,
+    workoutSegments: [{ segmentOrder: 1, sportType: sport, workoutSteps }],
+  });
+  let scheduled = null;
+  if (opts.date && w?.workoutId) scheduled = await apiSend(env, "POST", `/workout-service/schedule/${w.workoutId}`, { date: opts.date });
+  return { workoutId: w?.workoutId ?? null, name: w?.workoutName ?? name, scheduledFor: opts.date ?? null, scheduleId: scheduled?.workoutScheduleId ?? null };
+}
+
+export async function garminSetWeight(env: GarminEnv, date: string, kg: number) {
+  const local = `${date}T08:00:00.00`;
+  const gmt = new Date(`${date}T07:00:00Z`).toISOString().replace("Z", "").slice(0, 22);
+  await apiSend(env, "POST", "/weight-service/user-weight", { dateTimestamp: local, gmtTimestamp: gmt, unitKey: "kg", sourceType: "MANUAL", value: kg });
+  return { ok: true, date, kg };
+}
