@@ -403,9 +403,10 @@ export async function garminAddHydration(env: GarminEnv, date: string, ml: numbe
 }
 
 export async function garminActivity(env: GarminEnv, id: string) {
-  const [a, d] = await Promise.all([
+  const [a, d, xs] = await Promise.all([
     api(env, `/activity-service/activity/${encodeURIComponent(id)}`),
     api(env, `/activity-service/activity/${encodeURIComponent(id)}/details?maxChartSize=300&maxPolylineSize=0`).catch(() => null),
+    api(env, `/activity-service/activity/${encodeURIComponent(id)}/exerciseSets`).catch(() => null),
   ]);
   const s = a?.summaryDTO ?? {};
   let pc: number[] = [];
@@ -429,6 +430,16 @@ export async function garminActivity(env: GarminEnv, id: string) {
     grit: s.grit ?? null,
     flow: s.avgFlow ?? null,
     kcal: s.calories ?? null,
+    // Series de fuerza/movilidad grabadas por el reloj (ejercicio, repeticiones, tiempo, peso)
+    exerciseSets: Array.isArray(xs?.exerciseSets)
+      ? xs.exerciseSets.map((x: any) => ({
+          setType: x.setType ?? null,
+          exercises: (x.exercises ?? []).slice(0, 1).map((e: any) => ({ category: e.category ?? null, name: e.name ?? null })),
+          repetitionCount: x.repetitionCount ?? null,
+          duration: x.duration != null ? Math.round(x.duration) : null,
+          weight: x.weight ?? null,
+        }))
+      : null,
     performanceCondition: pc.length ? { first: pc[0], last: pc[pc.length - 1], min: Math.min(...pc), max: Math.max(...pc) } : null,
   };
 }
