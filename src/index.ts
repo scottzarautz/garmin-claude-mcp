@@ -220,6 +220,26 @@ export class MyMCP extends McpAgent {
     );
 
     this.server.tool(
+      "updateActivity",
+      {
+        activityId: z.string().describe("Activity ID from getRecentActivities, e.g. i215587371"),
+        rpe: z.number().int().min(1).max(10).optional().describe("Perceived effort, 1 (very easy) to 10 (maximal)"),
+        feel: z.number().int().min(1).max(5).optional().describe("How the athlete felt, intervals.icu scale: 1 strong, 2 good, 3 normal, 4 poor, 5 weak"),
+        carbsIngested: z.number().min(0).max(2000).optional().describe("Carbohydrates eaten during the activity, grams"),
+      },
+      async ({ activityId, rpe, feel, carbsIngested }) => {
+        const body: Record<string, number> = {};
+        if (rpe != null) body.icu_rpe = rpe;
+        if (feel != null) body.feel = feel;
+        if (carbsIngested != null) body.carbs_ingested = Math.round(carbsIngested);
+        if (!Object.keys(body).length) throw new Error("Nothing to update: give rpe, feel or carbsIngested");
+        const a = await this.icu(`/activity/${encodeURIComponent(activityId)}`, { method: "PUT", body: JSON.stringify(body) });
+        const out = { activityId, icu_rpe: a.icu_rpe ?? null, feel: a.feel ?? null, carbs_ingested: a.carbs_ingested ?? null, session_rpe: a.session_rpe ?? null };
+        return { content: [{ type: "text", text: JSON.stringify(out) }] };
+      },
+    );
+
+    this.server.tool(
       "getGarminActivity",
       { garminId: z.string().describe("Garmin activity ID (external_id in intervals.icu activities)") },
       async ({ garminId }) => {
