@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
 import { garminDaily, garminSleep, garminCreateWorkout, garminSetWeight, garminAddHydration, garminActivity } from "./garmin";
+import { gearsFromFit } from "./fit";
 
 const BASE = "https://intervals.icu/api/v1";
 
@@ -202,6 +203,18 @@ export class MyMCP extends McpAgent {
           bestPower: { s5: best(5), m1: best(60), m5: best(300), m20: best(1200), m60: best(3600) },
           cadence: { avg: cad.length ? Math.round(cad.reduce((x, y) => x + y, 0) / cad.length) : null, bands },
         };
+        return { content: [{ type: "text", text: JSON.stringify(out) }] };
+      },
+    );
+
+    this.server.tool(
+      "getActivityGears",
+      { activityId: z.string().describe("Activity ID from getRecentActivities, e.g. i215587371") },
+      async ({ activityId }) => {
+        // original .FIT file as uploaded by Garmin: the gear-change events (SRAM AXS, Di2) only live there
+        const res = await fetch(`${BASE}/activity/${encodeURIComponent(activityId)}/file`, { headers: { Authorization: this.authHeader() } });
+        if (!res.ok) throw new Error(`intervals.icu ${res.status}: ${(await res.text()).slice(0, 200)}`);
+        const out = { activityId, ...(await gearsFromFit(await res.arrayBuffer())) };
         return { content: [{ type: "text", text: JSON.stringify(out) }] };
       },
     );
