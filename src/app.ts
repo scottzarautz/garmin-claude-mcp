@@ -1401,6 +1401,12 @@ function page(): string {
   .row:last-child{border-bottom:0}
   input,select,textarea,button{width:100%;padding:.75rem .9rem;border-radius:12px;border:1px solid var(--line);background:#0a0b0c;color:var(--text);margin:.3rem 0;font-size:1rem;font-family:inherit}
   button{background:var(--accent);color:#14100a;font-weight:800;border:0;cursor:pointer;border-radius:999px}
+  .seg{display:flex;gap:.35rem;background:#0a0b0c;border:1px solid var(--line);border-radius:999px;padding:.3rem;margin:.7rem 0}
+  .seg button{flex:1;width:auto;background:transparent;color:var(--muted);border:none;padding:.55rem .3rem;font-size:.82rem;margin:0;border-radius:999px;font-weight:700}
+  .seg button.active{background:#f5f5f0;color:#0a0b0c}
+  #errorBanner{display:none;background:#3a1414;border:1px solid #eb5757;color:#ffd7d7;border-radius:14px;padding:.8rem 1rem;margin:.8rem 0;font-size:.9rem}
+  .macrobar{height:.55rem;background:#1a1b1c;border-radius:999px;overflow:hidden;margin:.25rem 0 .7rem}
+  .macrobar i{display:block;height:100%;border-radius:999px}
   button.secondary{background:#1a1b1c;color:var(--text);border:1px solid var(--line)}
   button:active{transform:scale(.99)}
   label{font-size:.85rem;color:var(--muted)}
@@ -2091,10 +2097,15 @@ async function cargarDiario(){
   if (!res.ok) return;
   var d = await res.json();
   $("kcalHoy").textContent = d.totales.kcal + " / " + d.objetivo.kcal + " kcal";
+  function barraMacro(nombre, valor, objetivo, color){
+    var pct = objetivo > 0 ? Math.min(100, Math.round(valor / objetivo * 100)) : 0;
+    return fila(nombre, valor + " / " + objetivo + " g · " + pct + "%") +
+      '<div class="macrobar"><i style="width:' + pct + '%;background:' + color + '"></i></div>';
+  }
   $("macros").innerHTML =
-    fila("Hidratos", d.totales.carbs_g + " / " + d.objetivo.carbs_g + " g") +
-    fila("Proteína", d.totales.protein_g + " / " + d.objetivo.protein_g + " g") +
-    fila("Grasa", d.totales.fat_g + " / " + d.objetivo.fat_g + " g") +
+    barraMacro("Hidratos", d.totales.carbs_g, d.objetivo.carbs_g, "#ffb454") +
+    barraMacro("Proteína", d.totales.protein_g, d.objetivo.protein_g, "#52d273") +
+    barraMacro("Grasa", d.totales.fat_g, d.objetivo.fat_g, "#4cc2ff") +
     fila("Fibra · sodio", d.totales.fiber_g + " g · " + d.totales.sodium_mg + " mg") +
     fila("Te quedan", d.restante.kcal + " kcal");
   $("objetivoFormula").textContent = d.objetivo.formula +
@@ -2425,7 +2436,7 @@ function lineChart(el, series, titulo){
       var y = pad + (H - 2 * pad) * f;
       return '<line x1="' + pad + '" x2="' + (W - pad) + '" y1="' + y + '" y2="' + y + '" stroke="#232526" stroke-width="1"/>';
     }).join("") + paths + "</svg>" +
-    '<div class="legend">' + series.map(function(s){
+    '<div class="legend"><span>min ' + Math.round(min * 10) / 10 + " · max " + Math.round(max * 10) / 10 + "</span>" + series.map(function(s){
       var vals = s.values.filter(function(v){ return v != null; });
       return '<span><i style="background:' + s.color + '"></i>' + s.name + (vals.length ? " · " + Math.round(vals[vals.length - 1] * 10) / 10 : "") + "</span>";
     }).join("") + "</div>";
@@ -2573,6 +2584,12 @@ async function cargarEntreno(){
   }
   window.__actividades = d;
   pintarActividades("todas");
+  if (!s.planificado_h) {
+    var plantilla = ["Descanso", "Cadencia y Fuerza A", "Descanso", "Rodaje Z2 y core", "Descanso", "Larga Z2 con desnivel", "Rodaje Z2"];
+    $("calendarioSemana").innerHTML += '<p class="warn">intervals.icu no tiene entrenos planificados esta semana, así que el plan de tu app anterior no se ve aquí. Plantilla provisional de tu patrón habitual: ' +
+      plantilla.map(function(x, i){ return diasSemana[i] + " " + x; }).join(" · ") +
+      '. Envíalos al Garmin desde esta pantalla y quedarán planificados de verdad.</p>';
+  }
   $("entrenoNota").textContent = s.nota + " Fuente: " + d.fuente.nombre + ", " + new Date(d.fuente.capturado_en).toLocaleString("es-ES") + ".";
 
   if (d.intensidad) {
@@ -2585,10 +2602,12 @@ async function cargarEntreno(){
     $("intensidadTexto").innerHTML = fila("Z1-Z2", d.intensidad.z1_z2_pct + "% · objetivo " + d.intensidad.objetivo_z1_z2_pct + "%") +
       '<p class="muted">' + d.intensidad.nota + "</p>";
   } else {
-    $("zonasStacked").innerHTML = d.intensidad.zonas_pct.map(function(pct, i){
-      return '<i style="width:' + pct + '%;background:' + ["#4ea8de", "#8ed081", "#ffd166", "#f6b81e", "#eb5757", "#b388ff"][i] + '"></i>';
-    }).join("");
-    $("intensidadTexto").innerHTML = '<p class="muted">Sin tiempos en zona en los últimos 7 días.</p>';
+    $("zonasStacked").innerHTML = "";
+    $("chartIntensidad").innerHTML = "";
+    $("intensidadTexto").innerHTML = '<p class="muted">Sin tiempos en zona en los últimos 7 días. En cuanto registres una salida con potencia, aquí verás la distribución Z1-Z6 y el porcentaje en Z1-Z2 frente al objetivo del 80%.</p>' +
+      (d.horas_4_semanas ? d.horas_4_semanas.map(function(w){
+        return fila("Semana " + w.semana.slice(8) + "/" + w.semana.slice(5, 7), w.horas + " h · TSS " + w.tss);
+      }).join("") : "");
   }
 
   var du = d.durabilidad;
@@ -2641,11 +2660,11 @@ async function cargarCarrera(){
     var base = Number(salida[0]) * 60 + Number(salida[1] || 0);
     var filas = [];
     for (var km = 25; km < d.distancia_km; km += 25) {
-      var min = base + (d.objetivo_h * 60) * (km / d.distancia_km);
+      var min = base + (d.objetivo_horas * 60) * (km / d.distancia_km);
       var hh = Math.floor(min / 60) % 24, mm = Math.round(min % 60);
       filas.push(fila("Km " + km, String(hh).padStart(2, "0") + ":" + String(mm).padStart(2, "0")));
     }
-    var fin = base + d.objetivo_h * 60;
+    var fin = base + d.objetivo_horas * 60;
     filas.push(fila("Meta · " + d.distancia_km + " km",
       String(Math.floor(fin / 60) % 24).padStart(2, "0") + ":" + String(Math.round(fin % 60)).padStart(2, "0")));
     $("raceSplits").innerHTML = filas.join("");
