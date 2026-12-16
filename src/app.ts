@@ -1040,7 +1040,7 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
     try {
       const id = decodeURIComponent(url.pathname.split("/").pop() ?? "");
       const [raw, ftpW] = await Promise.all([
-        icu(env, `/activity/${encodeURIComponent(id)}/streams?types=time,distance,watts,heartrate,cadence,altitude,velocity_smooth`) as Promise<any[]>,
+        icu(env, `/activity/${encodeURIComponent(id)}/streams?types=time,distance,watts,heartrate,cadence,altitude,velocity_smooth,latlng,gear`) as Promise<any[]>,
         env.DB!.prepare("SELECT value FROM settings WHERE key = ?").bind("ftp_w").first().then((r: any) => Number(r?.value) || 201).catch(() => 201),
       ]);
       const by: Record<string, any[]> = {};
@@ -1128,8 +1128,19 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
       const ef1 = media(watts, 0, mitad) && media(hr, 0, mitad) ? media(watts, 0, mitad)! / media(hr, 0, mitad)! : null;
       const ef2 = media(watts, mitad, n) && media(hr, mitad, n) ? media(watts, mitad, n)! / media(hr, mitad, n)! : null;
       const trabajoKj = watts.reduce((s, w) => s + (typeof w === "number" ? w : 0), 0) / 1000;
+      const latlng = (by.latlng ?? []).filter((v: any) => Array.isArray(v) && typeof v[0] === "number");
+      const ruta = latlng.filter((_: any, i: number) => i % Math.max(1, Math.floor(latlng.length / 300)) === 0);
+      const marchas = new Map<string, number>();
+      for (const g of by.gear ?? []) {
+        if (g == null) continue;
+        const clave = String(g);
+        marchas.set(clave, (marchas.get(clave) ?? 0) + 1);
+      }
       return Response.json({
         ftp_w: ftpW,
+        ruta,
+        marchas: [...marchas.entries()].map(([marcha, segundos]) => ({ marcha, segundos }))
+          .sort((a, b) => b.segundos - a.segundos),
         potencia: serie(watts), pulso: serie(hr), cadencia: serie(cad), altitud: serie(alt),
         distancia_km: serie(dist).map((v) => v == null ? null : Math.round(v / 100) / 10),
         mejores: [5, 60, 300, 1200, 3600].map((s) => ({ segundos: s, vatios: mejor(s) })),
@@ -3559,6 +3570,7 @@ document.addEventListener("click", async function(e){
   var z12 = d.zonas_potencia.slice(0, 2).reduce(function(s, z){ return s + z.pct; }, 0);
   caja.innerHTML =
     '<div class="muted" style="margin-top:1rem">Lectura de la actividad</div>' + lectura +
+    (d.ruta && d.ruta.length > 2 ? '<div class="muted">Recorrido</div><div class="chart" id="detMapa"></div>' : "") +
     '<div class="muted">Elevación · toca el perfil</div><div class="chart" id="detPerfil"></div>' +
     '<p class="muted" id="detPunto">Ascenso ' + d.ascenso_m + " m · Descenso " + d.descenso_m +
     " m · Punto más alto " + d.alt_max + " m · más bajo " + d.alt_min + " m</p>" +
@@ -3592,6 +3604,28 @@ document.addEventListener("click", async function(e){
     '<p class="muted">Para no vaciarte, come 75-90 g/h en salidas así con tus productos W300; 90 g/h hay que entrenarlo.</p>' +
     '<div class="muted" style="margin-top:1rem">Tramos de 10 km</div><div id="detParciales"></div>' +
     '<p class="muted">En rojo, tramos por encima del 85% del FTP: en carrera, evítalos.</p>';
+  if (d.ruta && d.ruta.length > 2) {
+    var lats = d.ruta.map(function(p){ return p[0]; }), lons = d.ruta.map(function(p){ return p[1]; });
+    var minLat = Math.min.apply(null, lats), maxLat = Math.max.apply(null, lats);
+    var minLon = Math.min.apply(null, lons), maxLon = Math.max.apply(null, lons);
+    var puntos = d.ruta.map(function(p){
+      var x = 20 + 600 * (p[1] - minLon) / Math.max(0.0001, maxLon - minLon);
+      var y = 280 - 260 * (p[0] - minLat) / Math.max(0.0001, maxLat - minLat);
+      return x.toFixed(1) + "," + y.toFixed(1);
+    }).join(" ");
+    $("detMapa").innerHTML = '<svg viewBox="0 0 640 300" role="img" aria-label="Recorrido">' +
+      '<polyline points="' + puntos + '" fill="none" stroke="#d8c49a" stroke-width="3" stroke-linejoin="round"/>' +
+      '<circle cx="' + puntos.split(" ")[0].split(",")[0] + '" cy="' + puntos.split(" ")[0].split(",")[1] + '" r="6" fill="#8ed081"/></svg>' +
+      '<div class="legend"><span>● Salida/meta</span><span>Recorrido GPS de intervals.icu</span></div>';
+  }
+  if (d.marchas && d.marchas.length) {
+    $("detParciales").insertAdjacentHTML("beforebegin",
+      '<div class="muted" style="margin-top:1rem">Transmisión · tiempo en cada marcha</div>' +
+      d.marchas.map(function(m){
+        return fila(m.marcha, Math.floor(m.segundos / 60) + " min " + (m.segundos % 60) + " s");
+      }).join("") +
+      '<p class="muted">Datos de marcha de tu SRAM AXS vía Garmin e intervals.icu. Si no aparecen, esa salida no los trae.</p>');
+  }
   lineChart($("detPerfil"), [{ name: "Altitud m", color: "#d8c49a", values: d.altitud }], "Perfil");
   lineChart($("detPotencia"), [{ name: "Potencia W", color: "#f6b81e", values: d.potencia }], "Potencia");
   lineChart($("detPulso"), [{ name: "Pulso ppm", color: "#eb5757", values: d.pulso }], "Pulso");
