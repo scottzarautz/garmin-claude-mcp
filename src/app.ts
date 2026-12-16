@@ -20,6 +20,7 @@
 
 type AppEnv = {
   DB?: D1Database;
+  AI?: any;
   MCP_PASSWORD?: string;
   INTERVALS_API_KEY?: string;
   INTERVALS_ATHLETE_ID?: string;
@@ -30,7 +31,7 @@ const INTERVALS_BASE = "https://intervals.icu/api/v1";
 const APP_PATHS = new Set([
   "/app", "/api/login", "/api/estado", "/api/ftp", "/api/subjetivo", "/api/export",
   "/api/diario", "/api/comida", "/api/alimentos", "/api/agua", "/api/habito", "/api/objetivos",
-  "/api/entreno", "/api/carrera", "/api/carrera/ajustes", "/api/carrera/material", "/api/carrera/tolerancia", "/api/carrera/ruta", "/api/gimnasio", "/api/gimnasio/sesion", "/api/gimnasio/serie", "/api/gimnasio/finalizar", "/api/gimnasio/ejercicio",
+  "/api/entreno", "/api/entreno/enviar", "/api/coach", "/api/comida/foto", "/api/carrera", "/api/carrera/ajustes", "/api/carrera/material", "/api/carrera/tolerancia", "/api/carrera/ruta", "/api/gimnasio", "/api/gimnasio/sesion", "/api/gimnasio/serie", "/api/gimnasio/finalizar", "/api/gimnasio/ejercicio",
 ]);
 
 export function isAppRoute(pathname: string) {
@@ -717,6 +718,90 @@ async function carrera(env: AppEnv) {
   };
 }
 
+
+// ---------------------------------------------------------------------------
+// Coach, foto de comida y envío a Garmin
+// ---------------------------------------------------------------------------
+
+async function coachContext(env: AppEnv): Promise<string> {
+  const parts: string[] = [];
+  try {
+    const e = await estado(env);
+    parts.push(`Recuperación ${e.recuperacion?.score ?? "sin datos"}/100 (${e.recuperacion?.partes.map((p) => `${p.nombre} ${p.valor}`).join(", ")}).`);
+    if (e.carga) parts.push(`CTL ${e.carga.ctl}, ATL ${e.carga.atl}, TSB ${e.carga.tsb}, rampa 7d ${e.carga.rampa_7d}.`);
+    parts.push(`FTP vigente ${e.ftp.vigente_w} W (${e.ftp.estado}), eFTP intervals ${e.ftp.eftp_intervals_w} W.`);
+    if (e.subjetivo_hoy) parts.push(`Subjetivo hoy: ${JSON.stringify(e.subjetivo_hoy)}.`);
+  } catch { /* contexto parcial */ }
+  try {
+    const d = await diario(env, localDate(env));
+    parts.push(`Comida hoy ${d.totales.kcal}/${d.objetivo.kcal} kcal, proteína ${d.totales.protein_g}/${d.objetivo.protein_g} g, agua ${d.agua.ml}/${d.agua.objetivo_ml} ml, hábitos ${d.habitos.filter((h) => h.done).length}/${d.habitos.length}.`);
+  } catch { /* contexto parcial */ }
+  try {
+    const tr = await entreno(env);
+    parts.push(`Semana: ${tr.semana.realizado_h} h realizadas de ${tr.semana.planificado_h} h planificadas, cumplimiento ${tr.semana.cumplimiento_pct}%, TSS ${tr.semana.tss_semana}.`);
+    if (tr.intensidad) parts.push(`Intensidad Z1-Z2 7 días: ${tr.intensidad.z1_z2_pct}%.`);
+    if (tr.durabilidad) parts.push(`Durabilidad última larga: desacoplamiento ${tr.durabilidad.desacoplamiento_pct}%.`);
+    parts.push(`Próximos días: ${tr.semana.dias.filter((d) => d.futuro).map((d) => `${d.fecha} ${d.planificado.map((x) => x.nombre).join(",") || "descanso"}`).join("; ")}.`);
+  } catch { /* contexto parcial */ }
+  try {
+    const g = await gimnasio(env);
+    parts.push(`Gimnasio semana: ${g.semana.sesiones} sesiones, volumen ${g.semana.volumen_por_musculo.map((m) => `${m.muscle} ${m.series}`).join(", ") || "sin series"}.`);
+    if (g.interferencia) parts.push(g.interferencia);
+  } catch { /* contexto parcial */ }
+  try {
+    const c = await carrera(env);
+    parts.push(`Carrera ${c.nombre} en ${c.dias_restantes} días: ${c.distancia_km} km, ${c.desnivel_m} m+, objetivo ${c.objetivo_horas} h, ${c.hidratos_g_h} g/h hidratos.`);
+  } catch { /* contexto parcial */ }
+  return parts.join("\n");
+}
+
+async function coachReply(env: AppEnv, message: string): Promise<{ respuesta: string; fuente: string }> {
+  const context = await coachContext(env);
+  if (env.AI) {
+    try {
+      const out = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+        messages: [
+          { role: "system", content: `Eres el coach personal de ciclismo y fuerza de Gravel, que prepara la W300, una nocturna de gravel de unos 310 km. Responde en español, directo y concreto, en máximo 180 palabras. Usa solo los datos del contexto; si falta un dato, dilo. No inventes valores. Si recomiendas cambiar el entreno, di exactamente qué cambiar y por qué. Contexto de hoy:\n${context}` },
+          { role: "user", content: message },
+        ],
+        max_tokens: 500,
+      });
+      const text = String(out?.response ?? "").trim();
+      if (text) return { respuesta: text, fuente: "Coach IA con tus datos de hoy" };
+    } catch { /* cae al resumen determinista */ }
+  }
+  return {
+    respuesta: `Con los datos de hoy:\n${context}\n\nEl modelo de IA no ha respondido; este es el resumen directo de tus datos. Pregúntame en el chat de Muse para una recomendación completa.`,
+    fuente: "Resumen de datos (IA no disponible)",
+  };
+}
+
+async function foodPhoto(env: AppEnv, imageBase64: string) {
+  if (!env.AI) throw new Error("Workers AI no está enlazado");
+  const binary = atob(imageBase64);
+  const bytes = [...binary].map((c) => c.charCodeAt(0));
+  const out = await env.AI.run("@cf/llava-hf/llava-1.5-7b-hf", {
+    image: bytes,
+    prompt: "Identify the food in this photo and estimate the portion. Reply with ONLY a JSON object, no other text: {\"name\": \"nombre del plato en español\", \"grams\": numero, \"kcal\": numero, \"carbs_g\": numero, \"protein_g\": numero, \"fat_g\": numero}. Estimate total values for the whole visible portion.",
+    max_tokens: 300,
+  });
+  const text = String(out?.description ?? out?.response ?? "");
+  const match = text.match(/\{[\s\S]*\}/);
+  if (!match) throw new Error("No se pudo interpretar la foto");
+  const parsed = JSON.parse(match[0]);
+  const kcal = Number(parsed.kcal);
+  if (!Number.isFinite(kcal) || kcal <= 0) throw new Error("La estimación no dio kcal válidas");
+  return {
+    name: String(parsed.name ?? "Comida de la foto").slice(0, 120),
+    grams: Number(parsed.grams) || null,
+    kcal: Math.round(kcal),
+    carbs_g: Number(parsed.carbs_g) || null,
+    protein_g: Number(parsed.protein_g) || null,
+    fat_g: Number(parsed.fat_g) || null,
+    aviso: "Estimación por foto: revisa gramos y valores antes de registrar. La etiqueta o la báscula mandan.",
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Rutas
 // ---------------------------------------------------------------------------
@@ -1139,6 +1224,53 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
     return Response.json({ ok: true });
   }
 
+
+  if (request.method === "POST" && url.pathname === "/api/coach") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    const message = String(body?.message ?? "").slice(0, 1000).trim();
+    if (!message) return Response.json({ error: "Escribe tu pregunta" }, { status: 400 });
+    return Response.json(await coachReply(env, message));
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/comida/foto") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    const image = String(body?.image ?? "");
+    if (image.length < 1000 || image.length > 4000000) {
+      return Response.json({ error: "Foto no válida o demasiado grande" }, { status: 400 });
+    }
+    try {
+      return Response.json(await foodPhoto(env, image));
+    } catch (e) {
+      return Response.json({ error: `No se pudo analizar la foto: ${(e as Error).message}` }, { status: 502 });
+    }
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/entreno/enviar") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(body?.date ?? "")) ? String(body.date) : addDays(localDate(env), 1);
+    const name = String(body?.name ?? "Entreno").slice(0, 80);
+    const description = String(body?.description ?? "").slice(0, 2000);
+    if (!description) return Response.json({ error: "Falta la estructura del entreno" }, { status: 400 });
+    try {
+      const res = await fetch(`${INTERVALS_BASE}/athlete/${env.INTERVALS_ATHLETE_ID}/events`, {
+        method: "POST",
+        headers: { Authorization: `Basic ${btoa(`API_KEY:${env.INTERVALS_API_KEY}`)}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          start_date_local: `${date}T00:00:00`, category: "WORKOUT",
+          type: String(body?.type ?? "Ride"), name, description,
+        }),
+      });
+      if (!res.ok) throw new Error(`intervals.icu ${res.status}`);
+      await audit(env, "entreno_enviado_garmin", { date, name });
+      return Response.json({ ok: true, date, name, nota: "Creado en intervals.icu; se sincroniza a tu Garmin con la conexión que ya tienes." });
+    } catch (e) {
+      return Response.json({ error: `No se pudo enviar: ${(e as Error).message}` }, { status: 502 });
+    }
+  }
+
   if (request.method === "GET" && url.pathname === "/api/export") {
     const tables = ["settings", "ftp_history", "daily_subjective", "weight_log", "foods", "food_entries", "water_log", "habit_defs", "habit_log", "exercises", "routines", "routine_exercises", "gym_sessions", "gym_sets", "race_checklist", "tolerance_log", "audit_log"];
     const data: Record<string, unknown> = { exportado_en: new Date().toISOString() };
@@ -1164,22 +1296,25 @@ function page(): string {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>The Wolf Race</title>
 <style>
-  :root{color-scheme:dark;--bg:#0b0f14;--card:#151c25;--card2:#1b242f;--line:#26313f;--text:#eef3f7;--muted:#93a5b5;--accent:#ffb454;--accent2:#4cc2ff;--good:#52d273;--bad:#ff6b6b}
+  :root{color-scheme:dark;--bg:#060707;--card:#141516;--card2:#1a1b1c;--line:#2a2c2e;--text:#f5f5f0;--muted:#b9bbb5;--faint:#8b8e89;--accent:#f6b81e;--good:#8ed081;--teal:#35c4b5;--blue:#4ea8de;--purple:#b388ff;--orange:#f2994a;--bad:#eb5757}
   *{box-sizing:border-box}
-  body{font-family:system-ui,-apple-system,sans-serif;background:radial-gradient(1200px 500px at 50% -10%,#1c2a3a,var(--bg));color:var(--text);margin:0;padding:1rem 1rem 6.5rem;max-width:42rem;margin-inline:auto}
-  header{display:flex;align-items:center;gap:.6rem;padding:.4rem 0 1rem}
-  header h1{font-size:1.35rem;margin:0;letter-spacing:.02em}
-  header .sub{color:var(--muted);font-size:.8rem}
-  .card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:18px;padding:1.1rem;margin-bottom:1rem;box-shadow:0 10px 30px rgba(0,0,0,.35)}
-  .card .muted:first-child{text-transform:uppercase;letter-spacing:.08em;font-size:.72rem;font-weight:700}
-  .big{font-size:2.7rem;font-weight:800;line-height:1.05;margin:.3rem 0}
-  .muted{color:var(--muted);font-size:.85rem}
+  body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:.8rem 1rem 7rem;max-width:44rem;margin-inline:auto;font-size:15.5px;line-height:1.45;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+  header{display:flex;align-items:center;gap:.7rem;background:#0e0f10;border:1px solid var(--line);border-radius:18px;padding:.75rem 1rem;margin-bottom:1rem}
+  header h1{font-size:1.15rem;margin:0;font-weight:800;letter-spacing:-.02em}
+  header .sub{color:var(--faint);font-size:.75rem}
+  header .spacer{flex:1}
+  .pill{border:1px solid var(--line);border-radius:999px;padding:.35rem .8rem;font-size:.8rem;font-weight:700;white-space:nowrap}
+  .pill .dot{display:inline-block;width:.5rem;height:.5rem;border-radius:50%;background:var(--good);margin-right:.4rem}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:1.25rem;margin-bottom:1rem}
+  .card .muted:first-child{text-transform:uppercase;letter-spacing:.16em;font-size:.7rem;font-weight:700;color:var(--faint)}
+  .big{font-size:3.1rem;font-weight:800;line-height:1.02;margin:.35rem 0;letter-spacing:-.03em}
+  .muted{color:var(--muted);font-size:.87rem}
   .warn{color:var(--accent)}
-  .row{display:flex;justify-content:space-between;gap:1rem;padding:.4rem 0;border-bottom:1px solid #202b37}
+  .row{display:flex;justify-content:space-between;gap:1rem;padding:.45rem 0;border-bottom:1px solid rgba(255,255,255,.06)}
   .row:last-child{border-bottom:0}
-  input,select,textarea,button{width:100%;padding:.75rem;border-radius:12px;border:1px solid var(--line);background:#0f151d;color:var(--text);margin:.3rem 0;font-size:1rem}
-  button{background:var(--accent);color:#14100a;font-weight:800;border:0;cursor:pointer}
-  button.secondary{background:#222e3b;color:var(--text)}
+  input,select,textarea,button{width:100%;padding:.75rem .9rem;border-radius:12px;border:1px solid var(--line);background:#0a0b0c;color:var(--text);margin:.3rem 0;font-size:1rem;font-family:inherit}
+  button{background:var(--accent);color:#14100a;font-weight:800;border:0;cursor:pointer;border-radius:999px}
+  button.secondary{background:#1a1b1c;color:var(--text);border:1px solid var(--line)}
   button:active{transform:scale(.99)}
   label{font-size:.85rem;color:var(--muted)}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:.6rem}
@@ -1189,38 +1324,45 @@ function page(): string {
   .module{display:none;animation:fade .25s ease}
   .module.active{display:block}
   @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-  .module h2{font-size:1.15rem;margin:.2rem 0 .8rem}
-  nav{position:fixed;left:0;right:0;bottom:0;background:rgba(13,18,25,.92);backdrop-filter:blur(12px);border-top:1px solid var(--line);display:flex;justify-content:space-around;padding:.45rem .3rem calc(.45rem + env(safe-area-inset-bottom));z-index:10}
-  nav button{width:auto;background:none;color:var(--muted);font-weight:700;font-size:.78rem;padding:.45rem .7rem;border-radius:999px;margin:0}
-  nav button.active{background:var(--accent);color:#14100a}
+  .module h2{font-size:.78rem;margin:.1rem 0 .55rem;text-transform:uppercase;letter-spacing:.2em;color:var(--accent);font-weight:800}
+  nav{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(.7rem + env(safe-area-inset-bottom));background:#0e0f10;border:1px solid var(--line);border-radius:999px;display:flex;gap:.1rem;padding:.4rem .5rem;z-index:10;box-shadow:0 14px 40px rgba(0,0,0,.55);max-width:96vw}
+  nav button{width:auto;background:none;color:#9a9d97;font-weight:600;font-size:.66rem;padding:.35rem .55rem;border-radius:999px;margin:0;display:flex;flex-direction:column;align-items:center;gap:.12rem}
+  nav button svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  nav button.active{color:var(--accent)}
   .chart{margin:.6rem 0}
   .chart svg{width:100%;height:auto;display:block}
   .legend{display:flex;gap:1rem;flex-wrap:wrap;font-size:.78rem;color:var(--muted)}
   .legend i{display:inline-block;width:.65rem;height:.65rem;border-radius:3px;margin-right:.3rem}
   .bar-row{display:grid;grid-template-columns:7.5rem 1fr 3.5rem;align-items:center;gap:.6rem;padding:.25rem 0;font-size:.85rem}
-  .bar-track{background:#0f151d;border-radius:999px;height:.65rem;overflow:hidden}
-  .bar-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent2),var(--accent))}
+  .bar-track{background:#0a0b0c;border-radius:999px;height:.55rem;overflow:hidden}
+  .bar-fill{height:100%;border-radius:999px;background:var(--accent)}
   .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:.6rem;margin:.6rem 0}
-  .kpi{background:#0f151d;border:1px solid var(--line);border-radius:14px;padding:.7rem;text-align:center}
-  .kpi b{font-size:1.25rem;display:block}
-  .kpi span{color:var(--muted);font-size:.72rem;text-transform:uppercase;letter-spacing:.06em}
+  .kpi{background:#0a0b0c;border:1px solid var(--line);border-radius:14px;padding:.75rem;text-align:center}
+  .kpi b{font-size:1.3rem;display:block;font-weight:800;letter-spacing:-.02em}
+  .kpi span{color:var(--faint);font-size:.68rem;text-transform:uppercase;letter-spacing:.1em}
   .bodymap{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
   .bodymap figure{margin:0;text-align:center}
-  .bodymap figcaption{color:var(--muted);font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;margin-top:.2rem}
-  .bodymap svg{width:100%;max-width:190px;height:auto}
-  .muscle{cursor:pointer;stroke:#0b0f14;stroke-width:2;transition:filter .15s}
-  .muscle:hover,.muscle.selected{filter:brightness(1.35)}
-  .neutral{fill:#2a3644;stroke:#0b0f14;stroke-width:2}
+  .bodymap figcaption{color:var(--faint);font-size:.72rem;text-transform:uppercase;letter-spacing:.14em;margin-top:.2rem}
+  .bodymap svg{width:100%;max-width:205px;height:auto}
+  .muscle{cursor:pointer;stroke:#060707;stroke-width:1.6;transition:filter .15s}
+  .muscle:hover,.muscle.selected{filter:brightness(1.4) drop-shadow(0 0 5px rgba(246,184,30,.55))}
+  .neutral{fill:#232526;stroke:#060707;stroke-width:1.6}
   .heat-legend{display:flex;align-items:center;gap:.5rem;font-size:.75rem;color:var(--muted);margin-top:.5rem}
-  .heat-legend .grad{flex:1;height:.55rem;border-radius:999px;background:linear-gradient(90deg,#26313f,#4cc2ff,#52d273,#ffd166,#ffb454,#ff6b6b)}
-  .subnav{display:flex;gap:.45rem;overflow-x:auto;padding:.2rem 0 .8rem;position:sticky;top:0;background:transparent;z-index:5}
-  .subnav button{width:auto;white-space:nowrap;background:#1b242f;color:var(--muted);border:1px solid var(--line);font-weight:700;font-size:.85rem;padding:.55rem .95rem;border-radius:999px;margin:0}
-  .subnav button.active{background:var(--accent);color:#14100a;border-color:var(--accent)}
+  .heat-legend .grad{flex:1;height:.5rem;border-radius:999px;background:linear-gradient(90deg,#2a2c2e,#4ea8de,#8ed081,#f6b81e,#f2994a,#eb5757)}
+  .subnav{display:flex;gap:.45rem;overflow-x:auto;padding:.1rem 0 .9rem;scrollbar-width:none}
+  .subnav::-webkit-scrollbar{display:none}
+  .subnav button{width:auto;white-space:nowrap;background:transparent;color:var(--muted);border:1px solid transparent;font-weight:600;font-size:.88rem;padding:.5rem 1rem;border-radius:999px;margin:0}
+  .subnav button.active{background:#f5f5f0;color:#0a0b0c;border-color:#f5f5f0}
   .panel{display:none;animation:fade .25s ease}
   .panel.active{display:block}
-  nav button{font-size:.72rem;padding:.45rem .45rem}
+  .chat{display:flex;flex-direction:column;gap:.6rem;margin:.6rem 0}
+  .msg{max-width:88%;padding:.75rem 1rem;border-radius:18px;white-space:pre-wrap;font-size:.95rem}
+  .msg.me{align-self:flex-end;background:var(--accent);color:#14100a;border-bottom-right-radius:6px;font-weight:600}
+  .msg.coach{align-self:flex-start;background:#1a1b1c;border:1px solid var(--line);border-bottom-left-radius:6px}
+  .chips{display:flex;gap:.45rem;flex-wrap:wrap;margin:.5rem 0}
+  .chips button{width:auto;background:#1a1b1c;color:var(--text);border:1px solid var(--line);font-weight:600;font-size:.83rem;padding:.5rem .9rem;margin:0}
 </style></head><body>
-<header><div style="font-size:1.8rem">🐺</div><div><h1>The Wolf Race</h1><div class="sub">Datos propios · sin caja negra</div></div></header>
+<header><div style="font-size:1.7rem;filter:grayscale(1) brightness(2.2)">🐺</div><div><h1>The Wolf Race</h1><div class="sub">Datos propios · sin caja negra</div></div><div class="spacer"></div><span class="pill" id="headerDays">W300</span><span class="pill"><span class="dot"></span>Conectado</span></header>
 
 <div class="card" id="login">
   <p class="muted">Tu contraseña de siempre, la misma del MCP. Queda guardada solo como cookie de sesión en este dispositivo.</p>
@@ -1231,7 +1373,7 @@ function page(): string {
 
 <div id="app" hidden>
   <section class="module active" id="mod-hoy"><h2>Hoy</h2>
-<div class="subnav"><button data-sub="hoy:resumen" class="active">Resumen</button><button data-sub="hoy:estado" class="">Cómo estoy</button><button data-sub="hoy:revision" class="">Revisión semanal</button></div>
+<div class="subnav"><button data-sub="hoy:resumen" class="active">Resumen</button><button data-sub="hoy:estado" class="">Cómo estoy</button><button data-sub="hoy:coach" class="">Coach</button><button data-sub="hoy:revision" class="">Revisión semanal</button></div>
 <div class="panel active" id="panel-hoy-resumen">
   <div class="card">
     <div class="muted">Recuperación · <span id="recFecha"></span></div>
@@ -1262,6 +1404,23 @@ function page(): string {
 
 
   </div>
+<div class="panel" id="panel-hoy-coach">
+  <div class="card">
+    <div class="muted">Coach personal</div>
+    <div class="chat" id="coachChat">
+      <div class="msg coach">Soy tu coach. Veo tu recuperación, tu carga, tu comida, tu gimnasio y la cuenta atrás de la W300. Pregúntame qué hacer hoy o cómo ajustar la semana.</div>
+    </div>
+    <div class="chips">
+      <button data-coach="¿Qué hago hoy según mi recuperación?">¿Qué hago hoy?</button>
+      <button data-coach="¿Cómo ajusto esta semana de entreno?">Ajustar la semana</button>
+      <button data-coach="¿Voy bien de comida y proteína para el objetivo?">Comida y proteína</button>
+      <button data-coach="¿Cuándo meto el gimnasio sin interferir con la bici?">Gimnasio y bici</button>
+    </div>
+    <input type="text" id="coachInput" placeholder="Pregunta a tu coach…">
+    <button id="coachSend">Enviar</button>
+    <p class="muted" id="coachSource"></p>
+  </div>
+</div>
 <div class="panel" id="panel-hoy-revision">
   <div class="card">
     <div class="muted">Revisión semanal</div>
@@ -1309,6 +1468,14 @@ function page(): string {
     <div id="macros"></div>
     <div class="chart" id="chartMacros"></div><div class="chart" id="chartComida"></div><p class="muted" id="objetivoFormula"></p>
     <div id="comidas"></div>
+
+    <details open>
+      <summary class="muted">📷 Calcular con una foto</summary>
+      <input type="file" id="foodPhoto" accept="image/*" capture="environment">
+      <img id="foodPhotoPreview" style="width:100%;border-radius:14px;display:none" alt="Foto de la comida">
+      <div id="photoResult"></div>
+      <button class="secondary" id="photoAnalyze">Analizar foto</button>
+    </details>
     <label>Alimento del catálogo</label>
     <select id="foodSelect"></select>
     <div class="grid">
@@ -1578,12 +1745,12 @@ function page(): string {
   </div>
   </section>
   <nav id="mainNav">
-    <button data-mod="hoy" class="active">Hoy</button>
-    <button data-mod="entreno">Entreno</button>
-    <button data-mod="comida">Comida</button>
-    <button data-mod="gimnasio">Gimnasio</button>
-    <button data-mod="carrera">Carrera</button>
-    <button data-mod="datos">Datos</button>
+    <button data-mod="hoy" class="active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg><span>Hoy</span></button>
+    <button data-mod="entreno"><svg viewBox="0 0 24 24"><circle cx="6" cy="17" r="3.5"/><circle cx="18" cy="17" r="3.5"/><path d="M6 17 10 8h5l3 9M10 8 8.5 5H6M15 8l-1.5-3H11"/></svg><span>Entreno</span></button>
+    <button data-mod="comida"><svg viewBox="0 0 24 24"><path d="M5 3v7M8.5 3v7M6.7 3v18M6.7 10h1.8M17 3c-1.7 1.8-2.5 4.5-2.5 7 0 1.7.8 2.5 2.5 2.5V21"/></svg><span>Comida</span></button>
+    <button data-mod="gimnasio"><svg viewBox="0 0 24 24"><path d="M7 7v10M17 7v10M4 9.5v5M20 9.5v5M7 12h10"/></svg><span>Gimnasio</span></button>
+    <button data-mod="carrera"><svg viewBox="0 0 24 24"><path d="M5 21V4h11l-2.5 4L16 12H5"/></svg><span>Carrera</span></button>
+    <button data-mod="datos"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg><span>Datos</span></button>
   </nav>
 </div>
 
@@ -2112,6 +2279,7 @@ async function cargarCarrera(){
   if (!res.ok) return;
   var d = await res.json();
   $("raceCountdown").textContent = d.dias_restantes + " días";
+  $("headerDays").textContent = d.dias_restantes + " días";
   $("raceKpis").innerHTML =
     '<div class="kpi"><b>' + d.distancia_km + ' km</b><span>Distancia</span></div>' +
     '<div class="kpi"><b>' + d.desnivel_m + ' m+</b><span>Desnivel</span></div>' +
@@ -2235,6 +2403,95 @@ $("gpxFile").onchange = async function(){
     ? "Ruta guardada: " + (Math.round(dist * 10) / 10) + " km, " + Math.round(elev) + " m+."
     : "No se pudo guardar la ruta.";
   if (r.ok) cargarCarrera();
+};
+
+
+// --- Coach ---
+async function preguntarCoach(texto){
+  if (!texto.trim()) return;
+  var chat = $("coachChat");
+  chat.innerHTML += '<div class="msg me"></div>';
+  chat.lastElementChild.textContent = texto;
+  chat.innerHTML += '<div class="msg coach">Pensando con tus datos…</div>';
+  var thinking = chat.lastElementChild;
+  var r = await postJson("/api/coach", { message: texto });
+  thinking.textContent = r.ok ? r.data.respuesta : (r.data.error || "No pude responder.");
+  $("coachSource").textContent = r.ok ? r.data.fuente : "";
+  thinking.scrollIntoView({ behavior: "smooth", block: "end" });
+}
+$("coachSend").onclick = function(){
+  var v = $("coachInput").value;
+  $("coachInput").value = "";
+  preguntarCoach(v);
+};
+$("coachInput").addEventListener("keydown", function(e){ if (e.key === "Enter") $("coachSend").click(); });
+document.querySelectorAll("[data-coach]").forEach(function(b){
+  b.onclick = function(){ preguntarCoach(b.getAttribute("data-coach")); };
+});
+
+// --- Comida por foto ---
+var photoBase64 = null;
+$("foodPhoto").onchange = function(){
+  var file = $("foodPhoto").files[0];
+  if (!file) return;
+  var img = new Image();
+  img.onload = function(){
+    var canvas = document.createElement("canvas");
+    var scale = Math.min(1, 900 / Math.max(img.width, img.height));
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    var dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+    photoBase64 = dataUrl.split(",")[1];
+    var preview = $("foodPhotoPreview");
+    preview.src = dataUrl;
+    preview.style.display = "block";
+    $("photoResult").innerHTML = '<p class="muted">Foto lista. Pulsa Analizar.</p>';
+  };
+  img.src = URL.createObjectURL(file);
+};
+$("photoAnalyze").onclick = async function(){
+  if (!photoBase64) { $("photoResult").innerHTML = '<p class="warn">Elige o haz una foto primero.</p>'; return; }
+  $("photoResult").innerHTML = '<p class="muted">Analizando la foto…</p>';
+  var r = await postJson("/api/comida/foto", { image: photoBase64 });
+  if (!r.ok) { $("photoResult").innerHTML = '<p class="warn">' + (r.data.error || "No se pudo analizar.") + "</p>"; return; }
+  var d = r.data;
+  $("manualName").value = d.name;
+  $("manualKcal").value = d.kcal;
+  $("manualProtein").value = d.protein_g || "";
+  $("manualCarbs").value = d.carbs_g || "";
+  $("manualFat").value = d.fat_g || "";
+  $("photoResult").innerHTML =
+    fila(d.name, d.kcal + " kcal") +
+    '<div class="muted">' + (d.grams ? d.grams + " g estimados · " : "") +
+    "hidratos " + (d.carbs_g || 0) + " g · proteína " + (d.protein_g || 0) + " g · grasa " + (d.fat_g || 0) + " g</div>" +
+    '<p class="warn">' + d.aviso + '</p>' +
+    '<p class="muted">Los valores están en el formulario manual de abajo: ajústalos y pulsa Registrar esta comida.</p>';
+};
+
+// --- Enviar al Garmin ---
+$("garminSend").onclick = async function(){
+  var minutos = Math.max(20, Number($("garminMinutes").value) || 90);
+  var preset = $("garminPreset").value;
+  var nombre, descripcion;
+  if (preset === "z2") {
+    nombre = "Rodaje Z2";
+    descripcion = "- 10m 55-65%\n- " + Math.max(10, minutos - 20) + "m 65-75%\n- 10m 50-60%";
+  } else if (preset === "cadencia") {
+    nombre = "Cadencia y técnica";
+    descripcion = "- 10m 55-65%\n- 6x 3m 65-75% 100rpm, 2m 55%\n- " + Math.max(10, minutos - 40) + "m 65-75%\n- 5m 50-60%";
+  } else if (preset === "sweetspot") {
+    nombre = "Sweet spot";
+    descripcion = "- 12m 55-70%\n- 3x 12m 88-94%, 5m 55%\n- 10m 50-60%";
+  } else {
+    nombre = "Larga Z2 con desnivel";
+    descripcion = "- 15m 55-65%\n- " + Math.max(30, minutos - 30) + "m 65-75%\n- 15m 55-65%";
+  }
+  var fecha = $("garminDate").value || undefined;
+  var r = await postJson("/api/entreno/enviar", { date: fecha, name: nombre, description: descripcion, type: "Ride" });
+  $("garminMsg").textContent = r.ok
+    ? "Enviado: " + r.data.name + " el " + r.data.date + ". " + r.data.nota
+    : (r.data.error || "No se pudo enviar.");
 };
 
 $("loginBtn").onclick = async function(){

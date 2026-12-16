@@ -183,6 +183,16 @@ with the elevation profile computed in the browser, a fuelling plan with
 sodium and caffeine, a practised-tolerance log with nothing pre-filled, and
 a material checklist with night-ride redundancy.
 
+The design now mirrors the original app: near-black background, flat cards,
+amber accent, rounded header with countdown and connection pills, amber
+module eyebrow with white pill sub-tabs, and a floating capsule bottom
+navigation with line icons. Hoy gains a Coach screen backed by Workers AI
+with today's recovery, load, diary, gym and race context, falling back to a
+deterministic data summary if the model does not answer. Comida can estimate
+a meal from a photo with a Workers AI vision model, always for confirmation
+before logging. Entreno can send structured workouts to Garmin through
+intervals.icu.
+
 ## Known issues and limits
 
 - **Claude's free plan allows one custom connector.** This uses that slot.
