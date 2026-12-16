@@ -3122,7 +3122,7 @@ async function cargarCarrera(){
   $("raceElev").value = d.desnivel_m;
   $("raceHours").value = d.objetivo_horas;
   $("fuelCarbs").value = d.hidratos_g_h;
-  $("fuelFluid").value = d.liquido_l_h;
+  $("fuelFluid").value = Math.round(d.liquido_l_h * 100) / 100;
   $("fuelSodium").value = d.sodio_mg_l;
   $("fuelCaffeine").value = d.cafeina_mg;
 
@@ -3603,67 +3603,6 @@ document.addEventListener("click", async function(e){
           (p.pendiente_pct != null ? " · " + p.pendiente_pct + "%" : "") + "</span>" +
           '<strong style="color:' + (duro ? "#eb5757" : "inherit") + '">' +
           (p.potencia ? p.potencia + " W" : "–") + (p.fc ? " · FC " + p.fc : "") + "</strong></div>";
-      }).join("")
-    : '<p class="muted">Sin parciales: la salida no llega a 10 km o falta distancia en la fuente.</p>';
-});
-
-// --- Alimentación W300 (PDF de compra y uso) ---
-(function(){
-  var plan = [
-    ["22:00-23:00","250 ml Maurten + 1 barrita",75],["23:00-00:00","250 ml Maurten + 1 gel limón",90],
-    ["00:00-01:00","1 gel limón + 375 ml Hydrazero",50],["01:00-02:00","250 ml Maurten + 1 barrita",75],
-    ["02:00-03:00","250 ml Maurten + media barrita",58],["03:00-04:00","1 gel limón + 375 ml Hydrazero",50],
-    ["04:00-05:00","1 gel cafeína + 375 ml Hydrazero",50],["05:00-06:00","250 ml Maurten + 1 barrita",75],
-    ["06:00-07:00","250 ml Maurten + 1 gel limón",90],["07:00-08:00","1 gel limón + 375 ml Hydrazero",50],
-    ["08:00-09:00","250 ml Maurten + 1 barrita",75],["09:00-10:00","250 ml Maurten + media barrita",58],
-    ["10:00-11:00","1 gel cafeína + 375 ml Hydrazero",50],["11:00-12:00","1 gel limón + 375 ml Hydrazero",50],
-    ["12:00-13:00","250 ml Maurten + 1 barrita",75],["13:00-14:00","250 ml Maurten + 1 gel limón",90],
-    ["14:00-15:00","1 gel limón + 375 ml Hydrazero",50],["15:00-16:00","250 ml Maurten + 1 barrita",75],
-    ["16:00-17:00","250 ml Maurten + 1 gel cafeína",90],["17:00-18:00","1 gel limón + 375 ml Hydrazero",50],
-  ];
-  $("planAlimentacion").innerHTML = plan.map(function(h){
-    var cafeina = h[1].indexOf("cafeína") >= 0;
-    return fila(h[0] + " · " + h[1], h[2] + " g" + (cafeina ? ' <span class="estado ambar">160 mg cafeína</span>' : ""));
-  }).join("");
-  var compra = [
-    ["Maurten Drink Mix 320", "14 sobres", "6 + 1 reserva", "7-8 para entrenos"],
-    ["Barritas 226ERS Endurance Fuel", "24", "7", "17 para entrenos"],
-    ["Geles 226ERS limón", "12", "9 + 1 reserva", "2-3 para entrenos"],
-    ["Geles 226ERS lima cafeína", "6", "3", "3"],
-    ["Hydrazero limón", "20 sobres", "8", "12 para entrenos"],
-    ["Cápsulas de sales", "100", "según necesidad", "casi todo el bote"],
-  ];
-  $("compraAlimentacion").innerHTML = compra.map(function(c){
-    return fila(c[0], c[1]) + '<div class="muted">En carrera: ' + c[2] + " · Sobra: " + c[3] + "</div>";
-  }).join("");
-})();
-
-
-// --- Detalle de actividad ---
-document.addEventListener("click", async function(e){
-  var b = e.target.closest("[data-detalle]");
-  if (!b) return;
-  var caja = $("actividadDetalle");
-  caja.innerHTML = '<p class="muted">Cargando potencia, pulso, cadencia y perfil…</p>';
-  caja.scrollIntoView({ behavior: "smooth" });
-  var res = await fetch("/api/entreno/actividad/" + encodeURIComponent(b.getAttribute("data-detalle")));
-  var d = await res.json().catch(function(){ return {}; });
-  if (!res.ok) { caja.innerHTML = '<p class="warn">' + (d.error || "No se pudo cargar el detalle.") + "</p>"; return; }
-  caja.innerHTML =
-    '<div class="muted" style="margin-top:1rem">Potencia</div><div class="chart" id="detPotencia"></div>' +
-    '<div class="muted">Pulso y cadencia</div><div class="chart" id="detPulso"></div>' +
-    '<div class="muted">Perfil de altitud</div><div class="chart" id="detPerfil"></div>' +
-    '<div class="muted">Parciales cada 10 km</div><div id="detParciales"></div>';
-  lineChart($("detPotencia"), [{ name: "Potencia W", color: "#f6b81e", values: d.potencia }], "Potencia");
-  lineChart($("detPulso"), [
-    { name: "Pulso ppm", color: "#eb5757", values: d.pulso },
-    { name: "Cadencia rpm", color: "#35c4b5", values: d.cadencia },
-  ], "Pulso y cadencia");
-  lineChart($("detPerfil"), [{ name: "Altitud m", color: "#d8c49a", values: d.altitud }], "Perfil");
-  $("detParciales").innerHTML = d.parciales && d.parciales.length
-    ? d.parciales.map(function(p){
-        return fila("Km " + p.km, (p.minutos != null ? p.minutos + " min" : "–") +
-          (p.potencia ? " · " + p.potencia + " W" : "") + (p.fc ? " · FC " + p.fc : ""));
       }).join("")
     : '<p class="muted">Sin parciales: la salida no llega a 10 km o falta distancia en la fuente.</p>';
 });
