@@ -1039,13 +1039,17 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
   if (request.method === "GET" && url.pathname.startsWith("/api/entreno/actividad/")) {
     try {
       const id = decodeURIComponent(url.pathname.split("/").pop() ?? "");
-      const raw: any[] = await icu(env, `/activity/${encodeURIComponent(id)}/streams?types=time,distance,watts,heartrate,cadence,altitude,velocity_smooth`);
+      const [raw, ftpW] = await Promise.all([
+        icu(env, `/activity/${encodeURIComponent(id)}/streams?types=time,distance,watts,heartrate,cadence,altitude,velocity_smooth`) as Promise<any[]>,
+        env.DB!.prepare("SELECT value FROM settings WHERE key = ?").bind("ftp_w").first().then((r: any) => Number(r?.value) || 201).catch(() => 201),
+      ]);
       const by: Record<string, any[]> = {};
       for (const s of raw) by[s.type] = s.data ?? [];
-      const n = Math.max(...Object.values(by).map((a) => a.length), 0);
+      const time = by.time ?? [], dist = by.distance ?? [], watts = by.watts ?? [],
+        hr = by.heartrate ?? [], cad = by.cadence ?? [], alt = by.altitude ?? [];
+      const n = Math.max(time.length, dist.length, watts.length);
       const paso = Math.max(1, Math.floor(n / 240));
-      const serie = (arr: any[] | undefined) => {
-        if (!arr) return [];
+      const serie = (arr: any[]) => {
         const out: (number | null)[] = [];
         for (let i = 0; i < arr.length; i += paso) {
           const v = arr[i];
@@ -1053,26 +1057,112 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
         }
         return out;
       };
-      // Parciales cada 10 km con potencia y pulso medios
-      const dist = by.distance ?? [], watts = by.watts ?? [], hr = by.heartrate ?? [], time = by.time ?? [];
+      const media = (arr: any[], from = 0, to = arr.length) => {
+        const vals = arr.slice(from, to).filter((v) => typeof v === "number" && v > 0);
+        return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+      };
+      // Mejores potencias por ventana (segundos de stream, aprox 1 Hz)
+      const mejor = (seg: number) => {
+        if (watts.length < seg) return null;
+        let suma = 0, max = 0;
+        for (let i = 0; i < watts.length; i++) {
+          suma += typeof watts[i] === "number" ? watts[i] : 0;
+          if (i >= seg) suma -= typeof watts[i - seg] === "number" ? watts[i - seg] : 0;
+          if (i >= seg - 1) max = Math.max(max, suma / seg);
+        }
+        return Math.round(max);
+      };
+      // Zonas de potencia por tiempo y de pulso por km
+      const limitesW = [0, 0.55, 0.75, 0.9, 1.05, 1.2, 1.5].map((f) => f * ftpW);
+      const zonasW = new Array(7).fill(0);
+      for (const w of watts) {
+        if (typeof w !== "number") continue;
+        let z = 0;
+        while (z < 6 && w >= limitesW[z + 1]) z++;
+        zonasW[z]++;
+      }
+      const umbral = 168;
+      const limitesFc = [0, 0.8, 0.9, 0.95, 1.0, 1.05].map((f) => f * umbral);
+      const zonasFcKm = new Array(6).fill(0);
+      for (let i = 1; i < Math.min(hr.length, dist.length); i++) {
+        if (typeof hr[i] !== "number" || typeof dist[i] !== "number" || typeof dist[i - 1] !== "number") continue;
+        let z = 0;
+        while (z < 5 && hr[i] >= limitesFc[z + 1]) z++;
+        zonasFcKm[z] += Math.max(0, dist[i] - dist[i - 1]) / 1000;
+      }
+      // Distribución de cadencia
+      const cadBandas = [0, 0, 0, 0, 0];
+      let cadTotal = 0;
+      for (const c of cad) {
+        if (typeof c !== "number" || c <= 0) continue;
+        cadTotal++;
+        cadBandas[c < 60 ? 0 : c < 70 ? 1 : c < 80 ? 2 : c < 90 ? 3 : 4]++;
+      }
+      // Tramos de 10 km con desnivel y pendiente
       const parciales: any[] = [];
       let inicio = 0;
       for (let km = 10; km <= 400; km += 10) {
         const idx = dist.findIndex((d, i) => i > inicio && typeof d === "number" && d >= km * 1000);
         if (idx < 0) break;
-        const media = (arr: any[]) => {
-          const vals = arr.slice(inicio, idx).filter((v) => typeof v === "number" && v > 0);
-          return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
-        };
-        parciales.push({ km, minutos: time[idx] != null && time[inicio] != null ? Math.round((time[idx] - time[inicio]) / 60) : null,
-          potencia: media(watts), fc: media(hr) });
+        let subida = 0;
+        for (let i = inicio + 1; i <= idx; i++) {
+          if (typeof alt[i] === "number" && typeof alt[i - 1] === "number" && alt[i] > alt[i - 1]) subida += alt[i] - alt[i - 1];
+        }
+        const altIni = typeof alt[inicio] === "number" ? alt[inicio] : null;
+        const altFin = typeof alt[idx] === "number" ? alt[idx] : null;
+        parciales.push({
+          km: `${km - 10}–${km}`,
+          minutos: time[idx] != null && time[inicio] != null ? Math.round((time[idx] - time[inicio]) / 60) : null,
+          potencia: media(watts, inicio, idx) != null ? Math.round(media(watts, inicio, idx)!) : null,
+          fc: media(hr, inicio, idx) != null ? Math.round(media(hr, inicio, idx)!) : null,
+          desnivel_m: Math.round(subida),
+          pendiente_pct: altIni != null && altFin != null ? round1((altFin - altIni) / 100) : null,
+        });
         inicio = idx;
       }
+      // Durabilidad primera contra última hora y desacoplamiento
+      const hora = Math.min(3600, Math.floor(n / 2));
+      const pPrimera = media(watts, 0, hora), pUltima = media(watts, n - hora, n);
+      const fcPrimera = media(hr, 0, hora), fcUltima = media(hr, n - hora, n);
+      const mitad = Math.floor(n / 2);
+      const ef1 = media(watts, 0, mitad) && media(hr, 0, mitad) ? media(watts, 0, mitad)! / media(hr, 0, mitad)! : null;
+      const ef2 = media(watts, mitad, n) && media(hr, mitad, n) ? media(watts, mitad, n)! / media(hr, mitad, n)! : null;
+      const trabajoKj = watts.reduce((s, w) => s + (typeof w === "number" ? w : 0), 0) / 1000;
       return Response.json({
-        potencia: serie(by.watts), pulso: serie(by.heartrate),
-        cadencia: serie(by.cadence), altitud: serie(by.altitude),
-        velocidad: serie(by.velocity_smooth)?.map((v) => v == null ? null : Math.round(v * 36) / 10),
+        ftp_w: ftpW,
+        potencia: serie(watts), pulso: serie(hr), cadencia: serie(cad), altitud: serie(alt),
+        distancia_km: serie(dist).map((v) => v == null ? null : Math.round(v / 100) / 10),
+        mejores: [5, 60, 300, 1200, 3600].map((s) => ({ segundos: s, vatios: mejor(s) })),
+        zonas_potencia: zonasW.map((seg, i) => ({
+          zona: `Z${i + 1}`, desde_w: Math.round(limitesW[i]),
+          hasta_w: i < 6 ? Math.round(limitesW[i + 1]) : null,
+          segundos: seg, pct: watts.length ? Math.round(seg / watts.length * 100) : 0,
+        })),
+        zonas_pulso_km: zonasFcKm.map((km, i) => ({
+          zona: ["Z1", "Z2 base", "Z3", "Z4", "Z5a", "Z5b+"][i],
+          km: round1(km),
+          pct: dist.length && typeof dist[dist.length - 1] === "number"
+            ? Math.round(km / (dist[dist.length - 1] / 1000) * 100) : 0,
+        })),
+        cadencia_distribucion: cadBandas.map((v, i) => ({
+          banda: ["0-60", "60-70", "70-80", "80-90", "90+"][i],
+          pct: cadTotal ? Math.round(v / cadTotal * 100) : 0,
+        })),
         parciales,
+        durabilidad: {
+          primera_hora_w: pPrimera != null ? Math.round(pPrimera) : null,
+          ultima_hora_w: pUltima != null ? Math.round(pUltima) : null,
+          pct: pPrimera && pUltima ? Math.round(pUltima / pPrimera * 100) : null,
+          fc_delta: fcPrimera != null && fcUltima != null ? Math.round(fcUltima - fcPrimera) : null,
+        },
+        desacoplamiento_pct: ef1 && ef2 ? round1((ef1 - ef2) / ef1 * 100) : null,
+        eficiencia: media(watts) && media(hr) ? round1(media(watts)! / media(hr)! * 10) / 10 : null,
+        trabajo_kj: Math.round(trabajoKj),
+        hidratos_g: Math.round(trabajoKj * 0.23),
+        ascenso_m: Math.round(alt.reduce((s, v, i) => s + (i > 0 && typeof v === "number" && typeof alt[i - 1] === "number" && v > alt[i - 1] ? v - alt[i - 1] : 0), 0)),
+        descenso_m: Math.round(alt.reduce((s, v, i) => s + (i > 0 && typeof v === "number" && typeof alt[i - 1] === "number" && v < alt[i - 1] ? alt[i - 1] - v : 0), 0)),
+        alt_max: alt.length ? Math.round(Math.max(...alt.filter((v) => typeof v === "number"))) : null,
+        alt_min: alt.length ? Math.round(Math.min(...alt.filter((v) => typeof v === "number"))) : null,
       });
     } catch (e) {
       return Response.json({ error: e instanceof Error ? e.message : "No se pudo cargar el detalle" }, { status: 502 });
@@ -3032,7 +3122,7 @@ async function cargarCarrera(){
   $("raceElev").value = d.desnivel_m;
   $("raceHours").value = d.objetivo_horas;
   $("fuelCarbs").value = d.hidratos_g_h;
-  $("fuelFluid").value = d.liquido_l_h;
+  $("fuelFluid").value = Math.round(d.liquido_l_h * 100) / 100;
   $("fuelSodium").value = d.sodio_mg_l;
   $("fuelCaffeine").value = d.cafeina_mg;
 
@@ -3439,26 +3529,80 @@ document.addEventListener("click", async function(e){
   var b = e.target.closest("[data-detalle]");
   if (!b) return;
   var caja = $("actividadDetalle");
-  caja.innerHTML = '<p class="muted">Cargando potencia, pulso, cadencia y perfil…</p>';
+  caja.innerHTML = '<p class="muted">Cargando el recorrido y todos los datos…</p>';
   caja.scrollIntoView({ behavior: "smooth" });
   var res = await fetch("/api/entreno/actividad/" + encodeURIComponent(b.getAttribute("data-detalle")));
   var d = await res.json().catch(function(){ return {}; });
   if (!res.ok) { caja.innerHTML = '<p class="warn">' + (d.error || "No se pudo cargar el detalle.") + "</p>"; return; }
+  var du = d.durabilidad || {};
+  var lectura = "";
+  if (du.pct != null) {
+    lectura = '<p><strong>Para la W300:</strong> en la última hora mantuviste el ' + du.pct +
+      "% de la potencia de la primera (" + du.primera_hora_w + " W → " + du.ultima_hora_w + " W, pulso " +
+      (du.fc_delta >= 0 ? "+" : "") + du.fc_delta + " ppm). " +
+      (du.pct >= 95 ? "Muy buena durabilidad: es lo que necesitas para 300 km." :
+       du.pct >= 85 ? "Durabilidad aceptable; la larga semanal la seguirá subiendo." :
+       "La potencia cayó al final: más Z2 larga y comer antes en ruta.") + "</p>";
+  }
+  if (d.desacoplamiento_pct != null) {
+    lectura += '<p><strong>Desacople:</strong> ' + d.desacoplamiento_pct + "%. " +
+      (d.desacoplamiento_pct <= 5 ? "Aeróbicamente sólido." :
+       "El pulso sube con la misma potencia; más Z2 larga y come antes.") + "</p>";
+  }
+  var zonasW = d.zonas_potencia.map(function(z){
+    var seg = z.segundos;
+    var tiempo = Math.floor(seg / 3600) + ":" + String(Math.floor(seg % 3600 / 60)).padStart(2, "0") + ":" + String(seg % 60).padStart(2, "0");
+    return fila(z.zona + " · " + z.desde_w + (z.hasta_w ? "–" + z.hasta_w : "+") + " W", tiempo + " · " + z.pct + "%") +
+      '<div class="macrobar"><i style="width:' + z.pct + '%;background:' +
+      ["#4ea8de", "#8ed081", "#ffd166", "#f6b81e", "#f2994a", "#eb5757", "#b388ff"][Number(z.zona.slice(1)) - 1] + '"></i></div>';
+  }).join("");
+  var z12 = d.zonas_potencia.slice(0, 2).reduce(function(s, z){ return s + z.pct; }, 0);
   caja.innerHTML =
-    '<div class="muted" style="margin-top:1rem">Potencia</div><div class="chart" id="detPotencia"></div>' +
-    '<div class="muted">Pulso y cadencia</div><div class="chart" id="detPulso"></div>' +
-    '<div class="muted">Perfil de altitud</div><div class="chart" id="detPerfil"></div>' +
-    '<div class="muted">Parciales cada 10 km</div><div id="detParciales"></div>';
-  lineChart($("detPotencia"), [{ name: "Potencia W", color: "#f6b81e", values: d.potencia }], "Potencia");
-  lineChart($("detPulso"), [
-    { name: "Pulso ppm", color: "#eb5757", values: d.pulso },
-    { name: "Cadencia rpm", color: "#35c4b5", values: d.cadencia },
-  ], "Pulso y cadencia");
+    '<div class="muted" style="margin-top:1rem">Lectura de la actividad</div>' + lectura +
+    '<div class="muted">Elevación · toca el perfil</div><div class="chart" id="detPerfil"></div>' +
+    '<p class="muted" id="detPunto">Ascenso ' + d.ascenso_m + " m · Descenso " + d.descenso_m +
+    " m · Punto más alto " + d.alt_max + " m · más bajo " + d.alt_min + " m</p>" +
+    '<div class="muted">Pulso · km en cada tramo</div>' +
+    d.zonas_pulso_km.map(function(z){
+      return fila(z.zona, z.km + " km · " + z.pct + "%") +
+        '<div class="macrobar"><i style="width:' + z.pct + '%;background:#eb5757"></i></div>';
+    }).join("") +
+    '<div class="muted" style="margin-top:1rem">Potencia (W) · FTP ' + d.ftp_w + ' W</div><div class="chart" id="detPotencia"></div>' +
+    '<div class="muted">Pulso (ppm) · umbral 168</div><div class="chart" id="detPulso"></div>' +
+    '<div class="muted">Cadencia (rpm) · objetivo 80-85</div><div class="chart" id="detCadencia"></div>' +
+    '<div class="muted" style="margin-top:1rem">Tiempo en zonas de potencia · FTP ' + d.ftp_w + " W</div>" + zonasW +
+    '<p class="muted">' + z12 + "% en Z1-Z2. " +
+    (z12 >= 80 ? "Polarizado como toca en base." : "Mucho tiempo por encima de Z2: en rodajes y larga, rueda más suave. Objetivo semanal 80% en Z1-Z2.") + "</p>" +
+    '<div class="muted" style="margin-top:1rem">Mejores potencias</div>' +
+    d.mejores.map(function(m){
+      var etiqueta = m.segundos < 60 ? m.segundos + " s" : (m.segundos / 60) + " min";
+      return fila(etiqueta, m.vatios ? m.vatios + " W" : "–");
+    }).join("") +
+    '<div class="muted" style="margin-top:1rem">Cadencia</div>' +
+    d.cadencia_distribucion.map(function(c){
+      return fila(c.banda + " rpm", c.pct + "%") +
+        '<div class="macrobar"><i style="width:' + c.pct + '%;background:#35c4b5"></i></div>';
+    }).join("") +
+    '<p class="muted">Cadencia baja en 300 km cansa mucho las piernas. Usa piñones más grandes y busca 80-85 rpm, sobre todo subiendo.</p>' +
+    '<div class="muted" style="margin-top:1rem">Resistencia y combustible</div>' +
+    fila("Desacople pulso/potencia", d.desacoplamiento_pct != null ? d.desacoplamiento_pct + "%" : "–") +
+    fila("Eficiencia (EF)", d.eficiencia != null ? d.eficiencia : "–") +
+    fila("Trabajo", d.trabajo_kj + " kJ") +
+    fila("Hidratos gastados aprox.", d.hidratos_g + " g") +
+    '<p class="muted">Para no vaciarte, come 75-90 g/h en salidas así con tus productos W300; 90 g/h hay que entrenarlo.</p>' +
+    '<div class="muted" style="margin-top:1rem">Tramos de 10 km</div><div id="detParciales"></div>' +
+    '<p class="muted">En rojo, tramos por encima del 85% del FTP: en carrera, evítalos.</p>';
   lineChart($("detPerfil"), [{ name: "Altitud m", color: "#d8c49a", values: d.altitud }], "Perfil");
+  lineChart($("detPotencia"), [{ name: "Potencia W", color: "#f6b81e", values: d.potencia }], "Potencia");
+  lineChart($("detPulso"), [{ name: "Pulso ppm", color: "#eb5757", values: d.pulso }], "Pulso");
+  lineChart($("detCadencia"), [{ name: "Cadencia rpm", color: "#35c4b5", values: d.cadencia }], "Cadencia");
   $("detParciales").innerHTML = d.parciales && d.parciales.length
     ? d.parciales.map(function(p){
-        return fila("Km " + p.km, (p.minutos != null ? p.minutos + " min" : "–") +
-          (p.potencia ? " · " + p.potencia + " W" : "") + (p.fc ? " · FC " + p.fc : ""));
+        var duro = p.potencia && p.potencia > d.ftp_w * 0.85;
+        return '<div class="row"><span>' + p.km + " km" + (p.desnivel_m ? " · " + p.desnivel_m + " m+" : "") +
+          (p.pendiente_pct != null ? " · " + p.pendiente_pct + "%" : "") + "</span>" +
+          '<strong style="color:' + (duro ? "#eb5757" : "inherit") + '">' +
+          (p.potencia ? p.potencia + " W" : "–") + (p.fc ? " · FC " + p.fc : "") + "</strong></div>";
       }).join("")
     : '<p class="muted">Sin parciales: la salida no llega a 10 km o falta distancia en la fuente.</p>';
 });
