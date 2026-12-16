@@ -1444,7 +1444,26 @@ function page(): string {
     <div class="chart" id="chartIntensidad"></div>
     <div id="intensidadTexto"></div>
   </div>
+
+  <div class="card">
+    <div class="muted">Enviar entreno al Garmin</div>
+    <p class="muted">Se crea en intervals.icu con estructura por %FTP y se sincroniza a tu Garmin.</p>
+    <div class="grid">
+      <div><label>Fecha</label><input type="date" id="garminDate"></div>
+      <div><label>Tipo</label>
+        <select id="garminPreset">
+          <option value="z2">Rodaje Z2</option>
+          <option value="cadencia">Cadencia y técnica</option>
+          <option value="sweetspot">Sweet spot</option>
+          <option value="larga">Larga Z2 con desnivel</option>
+        </select>
+      </div>
+      <div><label>Duración minutos</label><input type="number" id="garminMinutes" value="90" min="20" max="600" inputmode="numeric"></div>
+    </div>
+    <button id="garminSend">Enviar al Garmin</button>
+    <p class="muted" id="garminMsg"></p>
   </div>
+</div>
 <div class="panel" id="panel-entreno-durabilidad">
   <div class="card">
     <div class="muted">Durabilidad · última larga</div>
