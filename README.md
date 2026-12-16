@@ -142,6 +142,14 @@ data rather than new screens:
 Sign in at `/app` with the same `MCP_PASSWORD`. Apply schema changes with
 `npx wrangler d1 migrations apply wolf-race --remote`.
 
+Phase 2 adds the daily diary on the same page: food log with a 24-item
+starter catalogue (per-100 g values with their source, editable, favourites,
+manual entries; 0 kcal entries are rejected), water with quick-add and undo,
+and editable habits. The daily target is the editable rest-day base plus the
+real training burn already recorded in intervals.icu, with protein fixed per
+kg, fixed fat and the rest as carbohydrate; the formula is shown in the app.
+The 20:00 and Sunday push notices now include the day's diary summary.
+
 ## Known issues and limits
 
 - **Claude's free plan allows one custom connector.** This uses that slot.

@@ -27,10 +27,13 @@ type AppEnv = {
 };
 
 const INTERVALS_BASE = "https://intervals.icu/api/v1";
-const APP_PATHS = new Set(["/app", "/api/login", "/api/estado", "/api/ftp", "/api/subjetivo", "/api/export"]);
+const APP_PATHS = new Set([
+  "/app", "/api/login", "/api/estado", "/api/ftp", "/api/subjetivo", "/api/export",
+  "/api/diario", "/api/comida", "/api/alimentos", "/api/agua", "/api/habito", "/api/objetivos",
+]);
 
 export function isAppRoute(pathname: string) {
-  return APP_PATHS.has(pathname);
+  return APP_PATHS.has(pathname) || pathname.startsWith("/api/comida/") || pathname.startsWith("/api/alimentos/");
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -260,6 +263,94 @@ async function estado(env: AppEnv) {
   };
 }
 
+
+// ---------------------------------------------------------------------------
+// Diario: comida, agua y hábitos (fase 2)
+// ---------------------------------------------------------------------------
+
+async function settingNum(env: AppEnv, key: string, fallback: number): Promise<number> {
+  if (!env.DB) return fallback;
+  const row: any = await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first();
+  const v = Number(row?.value);
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+async function activityKcal(env: AppEnv, date: string): Promise<{ kcal: number; actividades: number }> {
+  try {
+    const acts: any[] = await icu(env, `/athlete/${env.INTERVALS_ATHLETE_ID}/activities?oldest=${date}&newest=${date}`);
+    const today = acts.filter((a) => String(a.start_date_local).slice(0, 10) === date);
+    const kcal = today.reduce((sum, a) => {
+      const c = num(a.calories);
+      if (c != null) return sum + c;
+      const j = num(a.icu_joules);
+      return sum + (j != null ? j / 1000 : 0); // 1 kJ mecánico ≈ 1 kcal metabólica
+    }, 0);
+    return { kcal: Math.round(kcal), actividades: today.length };
+  } catch {
+    return { kcal: 0, actividades: 0 };
+  }
+}
+
+async function diario(env: AppEnv, date: string) {
+  const db = env.DB!;
+  const [entries, water, habitDefs, habitLog, foods, gasto] = await Promise.all([
+    db.prepare("SELECT * FROM food_entries WHERE date = ? ORDER BY id").bind(date).all(),
+    db.prepare("SELECT COALESCE(SUM(ml), 0) AS total FROM water_log WHERE date = ?").bind(date).first() as Promise<any>,
+    db.prepare("SELECT habit FROM habit_defs WHERE active = 1 ORDER BY sort, habit").all(),
+    db.prepare("SELECT habit, done FROM habit_log WHERE date = ?").bind(date).all(),
+    db.prepare("SELECT * FROM foods ORDER BY favorite DESC, name").all(),
+    activityKcal(env, date),
+  ]);
+  const rows = entries.results as any[];
+  const sum = (f: string) => round1(rows.reduce((a, r) => a + (num(r[f]) ?? 0), 0));
+  const totals = {
+    kcal: Math.round(sum("kcal")), carbs_g: sum("carbs_g"), protein_g: sum("protein_g"),
+    fat_g: sum("fat_g"), fiber_g: sum("fiber_g"), sodium_mg: Math.round(sum("sodium_mg")),
+  };
+
+  const [baseKcal, proteinPerKg, fatG, waterGoal] = await Promise.all([
+    settingNum(env, "nutrition_base_kcal", 2242),
+    settingNum(env, "protein_g_per_kg", 2.0),
+    settingNum(env, "fat_g", 74),
+    settingNum(env, "water_goal_ml", 3000),
+  ]);
+  const weightRow: any = await db.prepare("SELECT kg FROM weight_log ORDER BY date DESC, id DESC LIMIT 1").first();
+  const kg = num(weightRow?.kg) ?? 84.3;
+  const proteinG = Math.round(proteinPerKg * kg);
+  const objetivoKcal = Math.round(baseKcal + gasto.kcal);
+  const carbsG = Math.max(0, Math.round((objetivoKcal - proteinG * 4 - fatG * 9) / 4));
+
+  const doneMap = Object.fromEntries((habitLog.results as any[]).map((r) => [r.habit, r.done === 1]));
+  return {
+    fecha: date,
+    comidas: rows,
+    totales: totals,
+    objetivo: {
+      kcal: objetivoKcal, carbs_g: carbsG, protein_g: proteinG, fat_g: fatG,
+      base_descanso_kcal: baseKcal, gasto_entreno_kcal: gasto.kcal, actividades: gasto.actividades,
+      formula: "Objetivo = base de descanso + gasto real del entreno ya hecho. Proteína fija por kg, grasa fija, el resto hidratos. Base y proteína editables; la base viene de la app anterior y es provisional.",
+      peso_usado_kg: kg,
+    },
+    restante: {
+      kcal: objetivoKcal - totals.kcal,
+      carbs_g: round1(carbsG - totals.carbs_g),
+      protein_g: round1(proteinG - totals.protein_g),
+      fat_g: round1(fatG - totals.fat_g),
+    },
+    agua: { ml: Number(water?.total ?? 0), objetivo_ml: waterGoal },
+    habitos: (habitDefs.results as any[]).map((r) => ({ habit: r.habit, done: doneMap[r.habit] ?? false })),
+    catalogo: foods.results,
+  };
+}
+
+export async function diarySummary(env: AppEnv): Promise<string | null> {
+  if (!env.DB) return null;
+  const date = localDate(env);
+  const d = await diario(env, date);
+  const done = d.habitos.filter((h) => h.done).length;
+  return `Diario de hoy: ${d.totales.kcal}/${d.objetivo.kcal} kcal, proteína ${Math.round(d.totales.protein_g)}/${d.objetivo.protein_g} g, agua ${(d.agua.ml / 1000).toFixed(1)}/${(d.agua.objetivo_ml / 1000).toFixed(1)} l, hábitos ${done}/${d.habitos.length}.`;
+}
+
 // ---------------------------------------------------------------------------
 // Rutas
 // ---------------------------------------------------------------------------
@@ -350,8 +441,164 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
     return Response.json({ ok: true, date });
   }
 
+
+  if (request.method === "GET" && url.pathname === "/api/diario") {
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get("date") ?? "")
+      ? url.searchParams.get("date")! : localDate(env);
+    return Response.json(await diario(env, date));
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/comida") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(body?.date ?? "")) ? String(body.date) : localDate(env);
+    const meal = String(body?.meal ?? "Comida").slice(0, 40);
+    let entry: any;
+    if (body?.food_id != null) {
+      const food: any = await env.DB.prepare("SELECT * FROM foods WHERE id = ?").bind(Number(body.food_id)).first();
+      if (!food) return Response.json({ error: "Alimento no encontrado" }, { status: 404 });
+      const grams = Number(body?.grams);
+      if (!Number.isFinite(grams) || grams <= 0 || grams > 3000) {
+        return Response.json({ error: "Gramos fuera de rango" }, { status: 400 });
+      }
+      const f = grams / 100;
+      entry = {
+        name: food.name, grams, kcal: round1(food.kcal_100 * f), carbs_g: round1(food.carbs_100 * f),
+        protein_g: round1(food.protein_100 * f), fat_g: round1(food.fat_100 * f),
+        fiber_g: food.fiber_100 == null ? null : round1(food.fiber_100 * f),
+        sodium_mg: food.sodium_100_mg == null ? null : Math.round(food.sodium_100_mg * f),
+        source: food.source,
+      };
+    } else {
+      const kcal = Number(body?.kcal);
+      if (!String(body?.name ?? "").trim() || !Number.isFinite(kcal) || kcal <= 0) {
+        return Response.json({ error: "Un alimento necesita nombre y kcal mayores que 0" }, { status: 400 });
+      }
+      const opt = (v: unknown) => {
+        const n = Number(v);
+        return v == null || v === "" || !Number.isFinite(n) || n < 0 ? null : round1(n);
+      };
+      entry = {
+        name: String(body.name).slice(0, 120), grams: opt(body?.grams), kcal: round1(kcal),
+        carbs_g: opt(body?.carbs_g), protein_g: opt(body?.protein_g), fat_g: opt(body?.fat_g),
+        fiber_g: opt(body?.fiber_g), sodium_mg: opt(body?.sodium_mg),
+        source: String(body?.source ?? "Manual").slice(0, 120),
+      };
+    }
+    await env.DB.prepare(
+      `INSERT INTO food_entries (date, meal, name, grams, kcal, carbs_g, protein_g, fat_g, fiber_g, sodium_mg, source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(date, meal, entry.name, entry.grams, entry.kcal, entry.carbs_g, entry.protein_g,
+      entry.fat_g, entry.fiber_g, entry.sodium_mg, entry.source, new Date().toISOString()).run();
+    await audit(env, "comida_registrada", { date, name: entry.name, kcal: entry.kcal });
+    return Response.json({ ok: true });
+  }
+
+  if (request.method === "DELETE" && url.pathname.startsWith("/api/comida/")) {
+    const id = Number(url.pathname.split("/").pop());
+    if (!Number.isInteger(id)) return Response.json({ error: "Id no válido" }, { status: 400 });
+    await env.DB.prepare("DELETE FROM food_entries WHERE id = ?").bind(id).run();
+    await audit(env, "comida_borrada", { id });
+    return Response.json({ ok: true });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/alimentos") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    const kcal = Number(body?.kcal_100);
+    if (!String(body?.name ?? "").trim() || !Number.isFinite(kcal) || kcal <= 0) {
+      return Response.json({ error: "El alimento necesita nombre y kcal por 100 g mayores que 0" }, { status: 400 });
+    }
+    const req0 = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? round1(n) : 0;
+    };
+    await env.DB.prepare(
+      `INSERT INTO foods (name, kcal_100, carbs_100, protein_100, fat_100, fiber_100, sodium_100_mg, favorite, source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(name) DO UPDATE SET kcal_100 = excluded.kcal_100, carbs_100 = excluded.carbs_100,
+         protein_100 = excluded.protein_100, fat_100 = excluded.fat_100, fiber_100 = excluded.fiber_100,
+         sodium_100_mg = excluded.sodium_100_mg, source = excluded.source`,
+    ).bind(String(body.name).slice(0, 120), round1(kcal), req0(body?.carbs_100), req0(body?.protein_100),
+      req0(body?.fat_100), body?.fiber_100 == null ? null : req0(body.fiber_100),
+      body?.sodium_100_mg == null ? null : req0(body.sodium_100_mg),
+      body?.favorite ? 1 : 0, String(body?.source ?? "Etiqueta del producto").slice(0, 120),
+      new Date().toISOString()).run();
+    await audit(env, "alimento_guardado", { name: String(body.name) });
+    return Response.json({ ok: true });
+  }
+
+  if (request.method === "POST" && /^\/api\/alimentos\/\d+\/favorito$/.test(url.pathname)) {
+    const id = Number(url.pathname.split("/")[3]);
+    await env.DB.prepare("UPDATE foods SET favorite = 1 - favorite WHERE id = ?").bind(id).run();
+    return Response.json({ ok: true });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/agua") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    const date = localDate(env);
+    if (body?.undo) {
+      await env.DB.prepare(
+        "DELETE FROM water_log WHERE id = (SELECT id FROM water_log WHERE date = ? ORDER BY id DESC LIMIT 1)",
+      ).bind(date).run();
+      return Response.json({ ok: true });
+    }
+    const ml = Math.round(Number(body?.ml));
+    if (!Number.isFinite(ml) || ml <= 0 || ml > 3000) {
+      return Response.json({ error: "Cantidad de agua fuera de rango" }, { status: 400 });
+    }
+    await env.DB.prepare("INSERT INTO water_log (date, ml, created_at) VALUES (?, ?, ?)")
+      .bind(date, ml, new Date().toISOString()).run();
+    return Response.json({ ok: true });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/habito") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    const habit = String(body?.habit ?? "").slice(0, 120);
+    if (!habit) return Response.json({ error: "Falta el hábito" }, { status: 400 });
+    if (body?.add) {
+      await env.DB.prepare("INSERT OR IGNORE INTO habit_defs (habit, sort) VALUES (?, 99)").bind(habit).run();
+      return Response.json({ ok: true });
+    }
+    if (body?.remove) {
+      await env.DB.prepare("UPDATE habit_defs SET active = 0 WHERE habit = ?").bind(habit).run();
+      return Response.json({ ok: true });
+    }
+    const date = localDate(env);
+    await env.DB.prepare(
+      `INSERT INTO habit_log (date, habit, done, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(date, habit) DO UPDATE SET done = excluded.done, updated_at = excluded.updated_at`,
+    ).bind(date, habit, body?.done ? 1 : 0, new Date().toISOString()).run();
+    return Response.json({ ok: true });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/objetivos") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    const allowed: Record<string, [number, number]> = {
+      nutrition_base_kcal: [1000, 6000], protein_g_per_kg: [0.5, 4],
+      fat_g: [20, 300], water_goal_ml: [500, 8000],
+    };
+    const now = new Date().toISOString();
+    for (const [key, [lo, hi]] of Object.entries(allowed)) {
+      if (body?.[key] == null) continue;
+      const v = Number(body[key]);
+      if (!Number.isFinite(v) || v < lo || v > hi) {
+        return Response.json({ error: `${key} fuera de rango (${lo}-${hi})` }, { status: 400 });
+      }
+      await env.DB.prepare(
+        `INSERT INTO settings (key, value, source, updated_at) VALUES (?, ?, 'Editado por el usuario en /app', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, source = excluded.source, updated_at = excluded.updated_at`,
+      ).bind(key, String(v), now).run();
+    }
+    await audit(env, "objetivos_editados", body);
+    return Response.json({ ok: true });
+  }
+
   if (request.method === "GET" && url.pathname === "/api/export") {
-    const tables = ["settings", "ftp_history", "daily_subjective", "weight_log", "food_entries", "water_log", "habit_log", "audit_log"];
+    const tables = ["settings", "ftp_history", "daily_subjective", "weight_log", "foods", "food_entries", "water_log", "habit_defs", "habit_log", "audit_log"];
     const data: Record<string, unknown> = { exportado_en: new Date().toISOString() };
     for (const t of tables) {
       data[t] = (await env.DB.prepare(`SELECT * FROM ${t}`).all()).results;
@@ -443,6 +690,67 @@ function page(): string {
     <p class="muted" id="subMsg"></p>
   </div>
 
+
+  <div class="card">
+    <div class="muted">Comida de hoy</div>
+    <div class="big" id="kcalHoy">–</div>
+    <div id="macros"></div>
+    <p class="muted" id="objetivoFormula"></p>
+    <div id="comidas"></div>
+    <label>Alimento del catálogo</label>
+    <select id="foodSelect"></select>
+    <div class="grid">
+      <div><label>Gramos</label><input type="number" id="foodGrams" value="100" min="1" inputmode="numeric"></div>
+      <div><label>Comida</label>
+        <select id="mealSelect"><option>Desayuno</option><option>Comida</option><option>Merienda</option><option>Cena</option><option>Entreno</option><option>Snack</option></select>
+      </div>
+    </div>
+    <button id="foodBtn">Añadir</button>
+    <button class="secondary" id="favBtn">Marcar favorito</button>
+    <details>
+      <summary class="muted">Añadir a mano o crear alimento</summary>
+      <label>Nombre</label><input type="text" id="manualName">
+      <div class="grid">
+        <div><label>kcal totales</label><input type="number" id="manualKcal" min="1" inputmode="numeric"></div>
+        <div><label>Proteína g</label><input type="number" id="manualProtein" min="0" inputmode="numeric"></div>
+        <div><label>Hidratos g</label><input type="number" id="manualCarbs" min="0" inputmode="numeric"></div>
+        <div><label>Grasa g</label><input type="number" id="manualFat" min="0" inputmode="numeric"></div>
+      </div>
+      <button class="secondary" id="manualBtn">Registrar esta comida</button>
+      <p class="muted">Para guardarlo en el catálogo, pon los valores por 100 g con el mismo nombre y pulsa:</p>
+      <button class="secondary" id="catalogBtn">Guardar en catálogo (por 100 g)</button>
+    </details>
+    <p class="muted" id="foodMsg"></p>
+    <details>
+      <summary class="muted">Objetivos</summary>
+      <div class="grid">
+        <div><label>Base descanso kcal</label><input type="number" id="objBase" inputmode="numeric"></div>
+        <div><label>Proteína g/kg</label><input type="number" id="objProtein" step="0.1" inputmode="decimal"></div>
+        <div><label>Grasa g</label><input type="number" id="objFat" inputmode="numeric"></div>
+        <div><label>Agua ml</label><input type="number" id="objWater" inputmode="numeric"></div>
+      </div>
+      <button class="secondary" id="objBtn">Guardar objetivos</button>
+    </details>
+  </div>
+
+  <div class="card">
+    <div class="muted">Agua de hoy</div>
+    <div class="big" id="aguaHoy">–</div>
+    <div class="grid">
+      <button class="secondary" data-agua="250">+250 ml</button>
+      <button class="secondary" data-agua="500">+500 ml</button>
+    </div>
+    <button class="secondary" id="aguaUndo">Deshacer último vaso</button>
+  </div>
+
+  <div class="card">
+    <div class="muted">Hábitos de hoy</div>
+    <div id="habitos"></div>
+    <label>Nuevo hábito</label>
+    <input type="text" id="habitNew">
+    <button class="secondary" id="habitAdd">Añadir hábito</button>
+  </div>
+
   <div class="card">
     <div class="muted">Fuentes</div>
     <div id="fuentes"></div>
@@ -505,6 +813,7 @@ async function cargar(){
     $("nota").value = d.subjetivo_hoy.nota || "";
   }
 
+  cargarDiario();
   $("fuentes").innerHTML = d.fuentes.map(function(s){
     var extra = s.capturado_en ? "capturado " + new Date(s.capturado_en).toLocaleString("es-ES") +
       " · último dato " + s.ultimo_dato + " · " + s.dias + " días" :
@@ -512,6 +821,113 @@ async function cargar(){
     return fila(s.nombre, "") + '<div class="muted">' + extra + "</div>";
   }).join("") + (d.peso ? fila("Peso", d.peso.kg + " kg") + '<div class="muted">' + d.peso.fuente + " · " + d.peso.fecha_dato + "</div>" : "");
 }
+
+
+async function cargarDiario(){
+  var res = await fetch("/api/diario");
+  if (!res.ok) return;
+  var d = await res.json();
+  $("kcalHoy").textContent = d.totales.kcal + " / " + d.objetivo.kcal + " kcal";
+  $("macros").innerHTML =
+    fila("Hidratos", d.totales.carbs_g + " / " + d.objetivo.carbs_g + " g") +
+    fila("Proteína", d.totales.protein_g + " / " + d.objetivo.protein_g + " g") +
+    fila("Grasa", d.totales.fat_g + " / " + d.objetivo.fat_g + " g") +
+    fila("Fibra · sodio", d.totales.fiber_g + " g · " + d.totales.sodium_mg + " mg") +
+    fila("Te quedan", d.restante.kcal + " kcal");
+  $("objetivoFormula").textContent = d.objetivo.formula +
+    " Hoy: base " + d.objetivo.base_descanso_kcal + " + entreno " + d.objetivo.gasto_entreno_kcal +
+    " kcal (" + d.objetivo.actividades + " actividades), peso usado " + d.objetivo.peso_usado_kg + " kg.";
+  $("objBase").value = d.objetivo.base_descanso_kcal;
+  $("objFat").value = d.objetivo.fat_g;
+  $("objWater").value = d.agua.objetivo_ml;
+  $("objProtein").value = Math.round(d.objetivo.protein_g / d.objetivo.peso_usado_kg * 10) / 10;
+
+  $("comidas").innerHTML = d.comidas.length ? d.comidas.map(function(c){
+    return '<div class="row"><span>' + c.meal + " · " + c.name + (c.grams ? " · " + c.grams + " g" : "") +
+      '</span><strong>' + Math.round(c.kcal) + ' kcal</strong></div>' +
+      '<button class="secondary" data-borrar="' + c.id + '">Borrar</button>';
+  }).join("") : '<p class="muted">Nada registrado todavía.</p>';
+  document.querySelectorAll("[data-borrar]").forEach(function(b){
+    b.onclick = async function(){
+      await fetch("/api/comida/" + b.getAttribute("data-borrar"), { method:"DELETE" });
+      cargarDiario();
+    };
+  });
+
+  var sel = $("foodSelect");
+  var previo = sel.value;
+  sel.innerHTML = d.catalogo.map(function(f){
+    return '<option value="' + f.id + '">' + (f.favorite ? "★ " : "") + f.name + " · " + f.kcal_100 + " kcal/100 g</option>";
+  }).join("");
+  if (previo) sel.value = previo;
+
+  $("aguaHoy").textContent = (d.agua.ml / 1000).toFixed(2).replace(".", ",") + " / " +
+    (d.agua.objetivo_ml / 1000).toFixed(1).replace(".", ",") + " l";
+
+  $("habitos").innerHTML = d.habitos.map(function(h){
+    return '<label class="row" style="color:#f2f5f7"><span>' + h.habit + '</span>' +
+      '<input type="checkbox" style="width:auto" data-habito="' + h.habit.replace(/"/g, "&quot;") + '"' +
+      (h.done ? " checked" : "") + "></label>";
+  }).join("");
+  document.querySelectorAll("[data-habito]").forEach(function(cb){
+    cb.onchange = async function(){
+      await fetch("/api/habito", { method:"POST", headers:{"content-type":"application/json"},
+        body: JSON.stringify({ habit: cb.getAttribute("data-habito"), done: cb.checked }) });
+    };
+  });
+}
+
+async function postJson(url, body){
+  var res = await fetch(url, { method:"POST", headers:{"content-type":"application/json"}, body: JSON.stringify(body) });
+  return { ok: res.ok, data: await res.json().catch(function(){ return {}; }) };
+}
+
+$("foodBtn").onclick = async function(){
+  var r = await postJson("/api/comida", { food_id: Number($("foodSelect").value),
+    grams: Number($("foodGrams").value), meal: $("mealSelect").value });
+  $("foodMsg").textContent = r.ok ? "Registrado." : (r.data.error || "No se pudo registrar.");
+  if (r.ok) cargarDiario();
+};
+$("favBtn").onclick = async function(){
+  await postJson("/api/alimentos/" + $("foodSelect").value + "/favorito", {});
+  cargarDiario();
+};
+$("manualBtn").onclick = async function(){
+  var r = await postJson("/api/comida", { name: $("manualName").value, kcal: Number($("manualKcal").value),
+    protein_g: $("manualProtein").value, carbs_g: $("manualCarbs").value, fat_g: $("manualFat").value,
+    meal: $("mealSelect").value });
+  $("foodMsg").textContent = r.ok ? "Registrado." : (r.data.error || "No se pudo registrar.");
+  if (r.ok) cargarDiario();
+};
+$("catalogBtn").onclick = async function(){
+  var r = await postJson("/api/alimentos", { name: $("manualName").value, kcal_100: Number($("manualKcal").value),
+    protein_100: $("manualProtein").value, carbs_100: $("manualCarbs").value, fat_100: $("manualFat").value });
+  $("foodMsg").textContent = r.ok ? "Guardado en el catálogo." : (r.data.error || "No se pudo guardar.");
+  if (r.ok) cargarDiario();
+};
+$("objBtn").onclick = async function(){
+  var r = await postJson("/api/objetivos", { nutrition_base_kcal: Number($("objBase").value),
+    protein_g_per_kg: Number($("objProtein").value), fat_g: Number($("objFat").value),
+    water_goal_ml: Number($("objWater").value) });
+  $("foodMsg").textContent = r.ok ? "Objetivos guardados." : (r.data.error || "No se pudieron guardar.");
+  if (r.ok) cargarDiario();
+};
+document.querySelectorAll("[data-agua]").forEach(function(b){
+  b.onclick = async function(){
+    await postJson("/api/agua", { ml: Number(b.getAttribute("data-agua")) });
+    cargarDiario();
+  };
+});
+$("aguaUndo").onclick = async function(){
+  await postJson("/api/agua", { undo: true });
+  cargarDiario();
+};
+$("habitAdd").onclick = async function(){
+  if (!$("habitNew").value.trim()) return;
+  await postJson("/api/habito", { habit: $("habitNew").value.trim(), add: true });
+  $("habitNew").value = "";
+  cargarDiario();
+};
 
 $("loginBtn").onclick = async function(){
   var res = await fetch("/api/login", { method:"POST", headers:{"content-type":"application/json"},

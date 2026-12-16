@@ -1,4 +1,5 @@
 import { buildPushHTTPRequest } from "@pushforge/builder";
+import { diarySummary } from "./app";
 
 // Native Web Push notifications served by this same Worker.
 //
@@ -22,6 +23,7 @@ const INTERVALS_BASE = "https://intervals.icu/api/v1";
 
 type PushEnv = {
   OAUTH_KV: KVNamespace;
+  DB?: D1Database;
   MCP_PASSWORD?: string;
   INTERVALS_API_KEY?: string;
   INTERVALS_ATHLETE_ID?: string;
@@ -364,6 +366,13 @@ function eventSeconds(e: any): number | null {
 }
 
 async function tomorrowNotice(env: PushEnv, date: string): Promise<Notice> {
+  const notice = await tomorrowNoticeBase(env, date);
+  const diary = await diarySummary(env).catch(() => null);
+  if (diary) notice.body += `\n${diary}`;
+  return notice;
+}
+
+async function tomorrowNoticeBase(env: PushEnv, date: string): Promise<Notice> {
   const tomorrow = addDays(date, 1);
   const events: any[] = await icu(
     env,
@@ -411,7 +420,12 @@ async function weeklyNotice(env: PushEnv, date: string): Promise<Notice> {
     const diff = ctlBefore ? ctl - (num(ctlBefore.ctl) ?? ctl) : null;
     bits.push(`fitness ${Math.round(ctl)}${diff != null ? ` (${diff >= 0 ? "+" : ""}${Math.round(diff)} en 4 semanas)` : ""}`);
   }
-  return { title: "Revisión semanal", body: bits.join(" · "), tag: "revision-semanal", ttl: 24 * 3600 };
+  const diary = await diarySummary(env).catch(() => null);
+  return {
+    title: "Revisión semanal",
+    body: bits.join(" · ") + (diary ? `\n${diary}` : ""),
+    tag: "revision-semanal", ttl: 24 * 3600,
+  };
 }
 
 // ---------------------------------------------------------------------------
