@@ -1128,7 +1128,13 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
       const ef1 = media(watts, 0, mitad) && media(hr, 0, mitad) ? media(watts, 0, mitad)! / media(hr, 0, mitad)! : null;
       const ef2 = media(watts, mitad, n) && media(hr, mitad, n) ? media(watts, mitad, n)! / media(hr, mitad, n)! : null;
       const trabajoKj = watts.reduce((s, w) => s + (typeof w === "number" ? w : 0), 0) / 1000;
-      const latlng = (by.latlng ?? []).filter((v: any) => Array.isArray(v) && typeof v[0] === "number");
+      let latlng: any[] = [];
+      const brutoLatlng: any = by.latlng;
+      if (Array.isArray(brutoLatlng)) {
+        latlng = brutoLatlng.filter((v: any) => Array.isArray(v) && typeof v[0] === "number");
+      } else if (brutoLatlng && Array.isArray(brutoLatlng.lat) && Array.isArray(brutoLatlng.lng)) {
+        latlng = brutoLatlng.lat.map((la: number, i: number) => [la, brutoLatlng.lng[i]]);
+      }
       const ruta = latlng.filter((_: any, i: number) => i % Math.max(1, Math.floor(latlng.length / 300)) === 0);
       const marchas = new Map<string, number>();
       for (const g of by.gear ?? []) {
@@ -1139,6 +1145,7 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
       return Response.json({
         ftp_w: ftpW,
         ruta,
+        streams: Object.keys(by),
         marchas: [...marchas.entries()].map(([marcha, segundos]) => ({ marcha, segundos }))
           .sort((a, b) => b.segundos - a.segundos),
         potencia: serie(watts), pulso: serie(hr), cadencia: serie(cad), altitud: serie(alt),
