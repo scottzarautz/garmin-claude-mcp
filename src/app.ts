@@ -2476,16 +2476,16 @@ $("garminSend").onclick = async function(){
   var nombre, descripcion;
   if (preset === "z2") {
     nombre = "Rodaje Z2";
-    descripcion = "- 10m 55-65%\n- " + Math.max(10, minutos - 20) + "m 65-75%\n- 10m 50-60%";
+    descripcion = "- 10m 55-65%\\n- " + Math.max(10, minutos - 20) + "m 65-75%\\n- 10m 50-60%";
   } else if (preset === "cadencia") {
     nombre = "Cadencia y técnica";
-    descripcion = "- 10m 55-65%\n- 6x 3m 65-75% 100rpm, 2m 55%\n- " + Math.max(10, minutos - 40) + "m 65-75%\n- 5m 50-60%";
+    descripcion = "- 10m 55-65%\\n- 6x 3m 65-75% 100rpm, 2m 55%\\n- " + Math.max(10, minutos - 40) + "m 65-75%\\n- 5m 50-60%";
   } else if (preset === "sweetspot") {
     nombre = "Sweet spot";
-    descripcion = "- 12m 55-70%\n- 3x 12m 88-94%, 5m 55%\n- 10m 50-60%";
+    descripcion = "- 12m 55-70%\\n- 3x 12m 88-94%, 5m 55%\\n- 10m 50-60%";
   } else {
     nombre = "Larga Z2 con desnivel";
-    descripcion = "- 15m 55-65%\n- " + Math.max(30, minutos - 30) + "m 65-75%\n- 15m 55-65%";
+    descripcion = "- 15m 55-65%\\n- " + Math.max(30, minutos - 30) + "m 65-75%\\n- 15m 55-65%";
   }
   var fecha = $("garminDate").value || undefined;
   var r = await postJson("/api/entreno/enviar", { date: fecha, name: nombre, description: descripcion, type: "Ride" });
