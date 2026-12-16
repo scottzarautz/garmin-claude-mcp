@@ -1053,6 +1053,15 @@ function page(): string {
   .kpi{background:#0f151d;border:1px solid var(--line);border-radius:14px;padding:.7rem;text-align:center}
   .kpi b{font-size:1.25rem;display:block}
   .kpi span{color:var(--muted);font-size:.72rem;text-transform:uppercase;letter-spacing:.06em}
+  .bodymap{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
+  .bodymap figure{margin:0;text-align:center}
+  .bodymap figcaption{color:var(--muted);font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;margin-top:.2rem}
+  .bodymap svg{width:100%;max-width:190px;height:auto}
+  .muscle{cursor:pointer;stroke:#0b0f14;stroke-width:2;transition:filter .15s}
+  .muscle:hover,.muscle.selected{filter:brightness(1.35)}
+  .neutral{fill:#2a3644;stroke:#0b0f14;stroke-width:2}
+  .heat-legend{display:flex;align-items:center;gap:.5rem;font-size:.75rem;color:var(--muted);margin-top:.5rem}
+  .heat-legend .grad{flex:1;height:.55rem;border-radius:999px;background:linear-gradient(90deg,#26313f,#4cc2ff,#52d273,#ffd166,#ffb454,#ff6b6b)}
 </style></head><body>
 <header><div style="font-size:1.8rem">🐺</div><div><h1>The Wolf Race</h1><div class="sub">Datos propios · sin caja negra</div></div></header>
 
@@ -1179,6 +1188,66 @@ function page(): string {
 
   </section>
   <section class="module" id="mod-gimnasio"><h2>Gimnasio</h2>
+  <div class="card">
+    <div class="muted">Mapa muscular · series duras esta semana</div>
+    <div class="bodymap">
+      <figure>
+<svg viewBox="0 0 200 420" role="img" aria-label="Mapa muscular frontal">
+  <circle class="neutral" cx="100" cy="28" r="20"/>
+  <rect class="neutral" x="91" y="46" width="18" height="14" rx="4"/>
+  <ellipse class="muscle" data-muscle="Hombro" cx="57" cy="74" rx="21" ry="15"/>
+  <ellipse class="muscle" data-muscle="Hombro" cx="143" cy="74" rx="21" ry="15"/>
+  <path class="muscle" data-muscle="Pecho" d="M97 62 L76 64 Q66 82 72 98 Q86 106 97 100 Z"/>
+  <path class="muscle" data-muscle="Pecho" d="M103 62 L124 64 Q134 82 128 98 Q114 106 103 100 Z"/>
+  <polygon class="muscle" data-muscle="Bíceps" points="38,86 57,82 53,132 35,130"/>
+  <polygon class="muscle" data-muscle="Bíceps" points="162,86 143,82 147,132 165,130"/>
+  <polygon class="neutral" points="35,134 52,136 48,182 32,180"/>
+  <polygon class="neutral" points="165,134 148,136 152,182 168,180"/>
+  <circle class="neutral" cx="40" cy="190" r="9"/>
+  <circle class="neutral" cx="160" cy="190" r="9"/>
+  <rect class="muscle" data-muscle="Core" x="83" y="104" width="34" height="54" rx="9"/>
+  <polygon class="muscle" data-muscle="Core" points="80,104 66,112 70,156 82,158"/>
+  <polygon class="muscle" data-muscle="Core" points="120,104 134,112 130,156 118,158"/>
+  <polygon class="muscle" data-muscle="Glúteo medio" points="66,158 82,160 80,182 64,178"/>
+  <polygon class="muscle" data-muscle="Glúteo medio" points="134,158 118,160 120,182 136,178"/>
+  <polygon class="muscle" data-muscle="Cuádriceps" points="68,182 96,184 94,244 68,238"/>
+  <polygon class="muscle" data-muscle="Cuádriceps" points="132,182 104,184 106,244 132,238"/>
+  <circle class="neutral" cx="81" cy="252" r="10"/>
+  <circle class="neutral" cx="119" cy="252" r="10"/>
+  <polygon class="muscle" data-muscle="Gemelo" points="70,264 92,264 88,340 72,340"/>
+  <polygon class="muscle" data-muscle="Gemelo" points="130,264 108,264 112,340 128,340"/>
+  <ellipse class="neutral" cx="78" cy="356" rx="15" ry="8"/>
+  <ellipse class="neutral" cx="122" cy="356" rx="15" ry="8"/>
+</svg><figcaption>Frente</figcaption></figure>
+      <figure>
+<svg viewBox="0 0 200 420" role="img" aria-label="Mapa muscular posterior">
+  <circle class="neutral" cx="100" cy="28" r="20"/>
+  <rect class="neutral" x="91" y="46" width="18" height="14" rx="4"/>
+  <ellipse class="muscle" data-muscle="Hombro posterior" cx="57" cy="74" rx="21" ry="15"/>
+  <ellipse class="muscle" data-muscle="Hombro posterior" cx="143" cy="74" rx="21" ry="15"/>
+  <polygon class="muscle" data-muscle="Espalda" points="74,62 126,62 118,132 100,142 82,132"/>
+  <polygon class="muscle" data-muscle="Tríceps" points="38,86 57,82 53,132 35,130"/>
+  <polygon class="muscle" data-muscle="Tríceps" points="162,86 143,82 147,132 165,130"/>
+  <polygon class="neutral" points="35,134 52,136 48,182 32,180"/>
+  <polygon class="neutral" points="165,134 148,136 152,182 168,180"/>
+  <circle class="neutral" cx="40" cy="190" r="9"/>
+  <circle class="neutral" cx="160" cy="190" r="9"/>
+  <path class="muscle" data-muscle="Glúteo" d="M66 146 Q82 138 97 146 L96 182 Q78 190 66 176 Z"/>
+  <path class="muscle" data-muscle="Glúteo" d="M134 146 Q118 138 103 146 L104 182 Q122 190 134 176 Z"/>
+  <polygon class="muscle" data-muscle="Isquios" points="68,186 96,188 94,244 68,238"/>
+  <polygon class="muscle" data-muscle="Isquios" points="132,186 104,188 106,244 132,238"/>
+  <circle class="neutral" cx="81" cy="252" r="10"/>
+  <circle class="neutral" cx="119" cy="252" r="10"/>
+  <polygon class="muscle" data-muscle="Gemelo" points="68,262 94,262 90,318 84,342 72,342 70,300"/>
+  <polygon class="muscle" data-muscle="Gemelo" points="132,262 106,262 110,318 116,342 128,342 130,300"/>
+  <ellipse class="neutral" cx="78" cy="356" rx="15" ry="8"/>
+  <ellipse class="neutral" cx="122" cy="356" rx="15" ry="8"/>
+</svg><figcaption>Espalda</figcaption></figure>
+    </div>
+    <div class="heat-legend"><span>Sin trabajo</span><div class="grad"></div><span>Mucho volumen</span></div>
+    <p class="muted">Toca un músculo para ver su volumen, su fatiga reciente y sus ejercicios. Como en GymMane y openGym, el color es el volumen semanal; el detalle, al tocar.</p>
+    <div id="muscleDetail"></div>
+  </div>
   <div class="card">
     <div class="muted">Gimnasio</div>
     <p class="warn" id="gymInterferencia"></p>
@@ -1442,6 +1511,41 @@ $("habitAdd").onclick = async function(){
 var gymData = null;
 var gymTimerId = null;
 
+
+function heatColor(series){
+  if (!series) return "#26313f";
+  if (series <= 3) return "#4cc2ff";
+  if (series <= 6) return "#52d273";
+  if (series <= 9) return "#ffd166";
+  if (series <= 13) return "#ffb454";
+  return "#ff6b6b";
+}
+function pintarMapaMuscular(d){
+  var vol = {}, fat = {};
+  var add = function(map, muscle, series){
+    if (muscle === "Isquios y glúteo") { map["Isquios"] = (map["Isquios"] || 0) + series; map["Glúteo"] = (map["Glúteo"] || 0) + series; }
+    else map[muscle] = (map[muscle] || 0) + series;
+  };
+  d.semana.volumen_por_musculo.forEach(function(m){ add(vol, m.muscle, m.series); });
+  d.semana.fatiga_reciente.forEach(function(m){ add(fat, m.muscle, m.series); });
+  document.querySelectorAll(".muscle").forEach(function(shape){
+    var muscle = shape.getAttribute("data-muscle");
+    shape.setAttribute("fill", heatColor(vol[muscle] || 0));
+    shape.onclick = function(){
+      document.querySelectorAll(".muscle").forEach(function(s){ s.classList.toggle("selected", s.getAttribute("data-muscle") === muscle); });
+      var ejercicios = d.catalogo.filter(function(e){
+        return e.muscle === muscle || (muscle === "Isquios" && e.muscle === "Isquios y glúteo") || (muscle === "Glúteo" && e.muscle === "Isquios y glúteo");
+      }).map(function(e){ return e.name; });
+      $("muscleDetail").innerHTML =
+        fila(muscle, (vol[muscle] || 0) + " series esta semana") +
+        fila("Fatiga 48 h", (fat[muscle] || 0) + " series") +
+        '<div class="muted">Ejercicios: ' + (ejercicios.join(", ") || "sin ejercicios en el catálogo") + "</div>" +
+        ((vol[muscle] || 0) === 0 ? '<div class="warn">Sin trabajo esta semana: candidato a meter en la próxima sesión.</div>' : "") +
+        ((fat[muscle] || 0) >= 6 ? '<div class="warn">Fatiga reciente alta: valora aligerar o cambiar de grupo hoy.</div>' : "");
+    };
+  });
+}
+
 async function cargarGimnasio(){
   var res = await fetch("/api/gimnasio");
   if (!res.ok) return;
@@ -1462,6 +1566,7 @@ async function cargarGimnasio(){
   sel.innerHTML = d.rutinas.map(function(r){ return '<option value="' + r.id + '">' + r.name + "</option>"; }).join("");
   if (previo) sel.value = previo;
   muscleBars($("chartGym"), d.semana.volumen_por_musculo);
+  pintarMapaMuscular(d);
   $("gymRecords").innerHTML = d.records.length
     ? d.records.map(function(r){ return fila(r.ejercicio, r.rm_estimado + " kg · " + r.peso + "×" + r.reps + " · " + r.fecha); }).join("")
     : '<p class="muted">Aún sin récords: se calculan con tus series.</p>';
