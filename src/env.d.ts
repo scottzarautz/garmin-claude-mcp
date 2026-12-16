@@ -4,6 +4,7 @@
 declare namespace Cloudflare {
   interface Env {
     OAUTH_KV: KVNamespace;
+    DB: D1Database;
     MCP_OBJECT: DurableObjectNamespace;
     INTERVALS_API_KEY: string;
     INTERVALS_ATHLETE_ID: string;

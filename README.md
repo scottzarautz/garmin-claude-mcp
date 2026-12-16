@@ -119,6 +119,29 @@ and a cron trigger runs every 30 minutes to send whichever notice is due.
 Food, water and habits logged elsewhere are not visible to this Worker, so
 there are no reminders based on those.
 
+## The Wolf Race web app (phase 1: data and trust)
+
+`/app` is the start of The Wolf Race as its own web app on this Worker,
+replacing the Claude artifact piece by piece. Phase 1 is about trustworthy
+data rather than new screens:
+
+- Own data lives in Cloudflare D1 (`wolf-race`, schema in `migrations/`):
+  settings, FTP history, daily snapshots, subjective log, and the base
+  tables for food, water, habits and weight.
+- One current FTP with a full change history. The intervals.icu eFTP is
+  shown separately and never silently mixed in; until the FTP is confirmed
+  in the app, zones are labelled provisional.
+- Every external figure carries its source, the date of the data and the
+  capture time. A cron snapshot stores each day's intervals.icu wellness
+  rows in D1 so numbers cannot change without a trace.
+- TSB is computed as CTL - ATL in the Worker, and the recovery score shows
+  its formula and the weight of each signal.
+- Subjective fields start empty; nothing is pre-filled with good values.
+- `GET /api/export` downloads all own data as JSON.
+
+Sign in at `/app` with the same `MCP_PASSWORD`. Apply schema changes with
+`npx wrangler d1 migrations apply wolf-race --remote`.
+
 ## Known issues and limits
 
 - **Claude's free plan allows one custom connector.** This uses that slot.

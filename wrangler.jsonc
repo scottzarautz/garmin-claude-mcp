@@ -25,6 +25,18 @@
   "kv_namespaces": [
     { "binding": "OAUTH_KV", "id": "50fabeea21c0457bafc277eceb471291" }
   ],
+  // The Wolf Race web app data (phase 1): settings, FTP history, daily
+  // snapshots with source and capture time, subjective log, food and habits.
+  // Schema lives in migrations/ and is applied with
+  // `npx wrangler d1 migrations apply wolf-race --remote`.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wolf-race",
+      "database_id": "d4644c3b-d41d-4390-a881-476846d98b44",
+      "migrations_dir": "migrations"
+    }
+  ],
   "durable_objects": {
     "bindings": [
       { "name": "MCP_OBJECT", "class_name": "MyMCP" }
