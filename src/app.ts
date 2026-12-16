@@ -1601,9 +1601,9 @@ function page(): string {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>The Wolf Race</title>
 <style>
-  :root{color-scheme:dark;--bg:#060707;--card:#141516;--card2:#1a1b1c;--line:#2a2c2e;--text:#f5f5f0;--muted:#b9bbb5;--faint:#8b8e89;--accent:#f6b81e;--good:#8ed081;--teal:#35c4b5;--blue:#4ea8de;--purple:#b388ff;--orange:#f2994a;--bad:#eb5757}
+  :root{color-scheme:dark;--bg:#050505;--card:#111111;--card2:#1a1b1c;--line:#2a2c2e;--text:#f5f5f0;--muted:#b9bbb5;--faint:#8b8e89;--accent:#f2a81c;--good:#8ed081;--teal:#35c4b5;--blue:#4ea8de;--purple:#b388ff;--orange:#f2994a;--bad:#eb5757}
   *{box-sizing:border-box}
-  body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:.8rem 1rem 7rem;max-width:44rem;margin-inline:auto;font-size:15.5px;line-height:1.45;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:.8rem 1rem 7rem;max-width:44rem;margin-inline:auto;font-size:15.5px;line-height:1.45;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
   header{display:flex;align-items:center;gap:.7rem;background:rgba(14,15,16,.92);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:18px;padding:.75rem 1rem;margin-bottom:.6rem;position:sticky;top:.6rem;z-index:40}
   header h1{font-size:1.15rem;margin:0;font-weight:800;letter-spacing:-.02em}
   header .sub{color:var(--faint);font-size:.75rem}
@@ -1618,10 +1618,10 @@ function page(): string {
   .row{display:flex;justify-content:space-between;gap:1rem;padding:.45rem 0;border-bottom:1px solid rgba(255,255,255,.06)}
   .row:last-child{border-bottom:0}
   input,select,textarea,button{width:100%;padding:.75rem .9rem;border-radius:12px;border:1px solid var(--line);background:#0a0b0c;color:var(--text);margin:.3rem 0;font-size:1rem;font-family:inherit}
-  button{background:var(--accent);color:#14100a;font-weight:800;border:0;cursor:pointer;border-radius:999px}
+  button{background:var(--accent);color:#14100a;font-weight:800;border:0;cursor:pointer;border-radius:16px;min-height:3.4rem}
   .seg{display:flex;gap:.35rem;background:#0a0b0c;border:1px solid var(--line);border-radius:999px;padding:.3rem;margin:.7rem 0}
   .seg button{flex:1;width:auto;background:transparent;color:var(--muted);border:none;padding:.55rem .3rem;font-size:.82rem;margin:0;border-radius:999px;font-weight:700}
-  .seg button.active{background:#f5f5f0;color:#0a0b0c}
+  .seg button.active{background:#2a1d00;color:#fff;box-shadow:inset 0 0 0 2px #e8a317}
   #errorBanner{display:none;background:#3a1414;border:1px solid #eb5757;color:#ffd7d7;border-radius:14px;padding:.8rem 1rem;margin:.8rem 0;font-size:.9rem}
   .macrobar{height:.55rem;background:#1a1b1c;border-radius:999px;overflow:hidden;margin:.25rem 0 .7rem}
   .macrobar i{display:block;height:100%;border-radius:999px}
@@ -1674,8 +1674,8 @@ function page(): string {
   .estado.rojo{background:#3a1414;color:#ff8a8a}
   .estado.azul{background:#12283a;color:#7cc4ff}
   .subnav::-webkit-scrollbar{display:none}
-  .subnav button{width:auto;white-space:nowrap;background:transparent;color:var(--muted);border:1px solid transparent;font-weight:600;font-size:.88rem;padding:.5rem 1rem;border-radius:999px;margin:0}
-  .subnav button.active{background:#f5f5f0;color:#0a0b0c;border-color:#f5f5f0}
+  .subnav button{width:auto;white-space:nowrap;background:transparent;color:#9a9a9a;border:1px solid #4a4a4a;min-height:3rem;font-weight:600;font-size:.88rem;padding:.5rem 1rem;border-radius:999px;margin:0}
+  .subnav button.active{background:#2a1d00;color:#fff;border:2px solid #e8a317}
   .panel{display:none;animation:fade .25s ease}
   .panel.active{display:block}
   .chat{display:flex;flex-direction:column;gap:.6rem;margin:.6rem 0}
