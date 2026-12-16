@@ -5,6 +5,7 @@ import OAuthProvider from "@cloudflare/workers-oauth-provider";
 import { garminDaily, garminSleep, garminCreateWorkout, garminSetWeight, garminAddHydration, garminActivity } from "./garmin";
 import { gearsFromFit } from "./fit";
 import { handlePushRequest, isPushRoute, runPushSchedule } from "./push";
+import { captureSnapshot, handleAppRequest, isAppRoute } from "./app";
 
 const BASE = "https://intervals.icu/api/v1";
 
@@ -361,10 +362,12 @@ const oauth = new OAuthProvider({
 
 export default {
   async fetch(request: Request, env: any, ctx: ExecutionContext) {
-    if (isPushRoute(new URL(request.url).pathname)) return handlePushRequest(request, env);
+    const pathname = new URL(request.url).pathname;
+    if (isPushRoute(pathname)) return handlePushRequest(request, env);
+    if (isAppRoute(pathname)) return handleAppRequest(request, env);
     return oauth.fetch(request, env, ctx);
   },
   async scheduled(_controller: ScheduledController, env: any, ctx: ExecutionContext) {
-    ctx.waitUntil(runPushSchedule(env));
+    ctx.waitUntil(Promise.allSettled([runPushSchedule(env), captureSnapshot(env)]));
   },
 };
