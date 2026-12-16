@@ -588,6 +588,7 @@ async function entreno(env: AppEnv) {
     const avg = num(a.icu_average_watts) ?? num(a.average_watts);
     const np = num(a.icu_weighted_avg_watts);
     return {
+      id: String(a.id),
       fecha: String(a.start_date_local).slice(0, 10),
       nombre: a.name ?? a.type,
       minutos: Math.round(secs(a) / 60),
@@ -1034,6 +1035,49 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
     return Response.json({ ok: true, date });
   }
 
+
+  if (request.method === "GET" && url.pathname.startsWith("/api/entreno/actividad/")) {
+    try {
+      const id = decodeURIComponent(url.pathname.split("/").pop() ?? "");
+      const raw: any[] = await icu(env, `/activity/${encodeURIComponent(id)}/streams?types=time,distance,watts,heartrate,cadence,altitude,velocity_smooth`);
+      const by: Record<string, any[]> = {};
+      for (const s of raw) by[s.type] = s.data ?? [];
+      const n = Math.max(...Object.values(by).map((a) => a.length), 0);
+      const paso = Math.max(1, Math.floor(n / 240));
+      const serie = (arr: any[] | undefined) => {
+        if (!arr) return [];
+        const out: (number | null)[] = [];
+        for (let i = 0; i < arr.length; i += paso) {
+          const v = arr[i];
+          out.push(typeof v === "number" && Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
+        }
+        return out;
+      };
+      // Parciales cada 10 km con potencia y pulso medios
+      const dist = by.distance ?? [], watts = by.watts ?? [], hr = by.heartrate ?? [], time = by.time ?? [];
+      const parciales: any[] = [];
+      let inicio = 0;
+      for (let km = 10; km <= 400; km += 10) {
+        const idx = dist.findIndex((d, i) => i > inicio && typeof d === "number" && d >= km * 1000);
+        if (idx < 0) break;
+        const media = (arr: any[]) => {
+          const vals = arr.slice(inicio, idx).filter((v) => typeof v === "number" && v > 0);
+          return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+        };
+        parciales.push({ km, minutos: time[idx] != null && time[inicio] != null ? Math.round((time[idx] - time[inicio]) / 60) : null,
+          potencia: media(watts), fc: media(hr) });
+        inicio = idx;
+      }
+      return Response.json({
+        potencia: serie(by.watts), pulso: serie(by.heartrate),
+        cadencia: serie(by.cadence), altitud: serie(by.altitude),
+        velocidad: serie(by.velocity_smooth)?.map((v) => v == null ? null : Math.round(v * 36) / 10),
+        parciales,
+      });
+    } catch (e) {
+      return Response.json({ error: e instanceof Error ? e.message : "No se pudo cargar el detalle" }, { status: 502 });
+    }
+  }
 
   if (request.method === "GET" && url.pathname === "/api/entreno") {
     try {
@@ -1729,6 +1773,11 @@ function page(): string {
   </div>
 
   <div class="card" data-cic-card="hoy">
+    <div class="muted">Combustible en la larga · tus productos W300</div>
+    <div id="fuelLarga"></div>
+    <p class="muted">Practica con el sobrante de la compra: Maurten 80 g por sobre en 500 ml, gel 50 g, barrita 35 g. Objetivo en larga: 60-90 g/h como en carrera.</p>
+  </div>
+  <div class="card" data-cic-card="hoy">
     <div class="muted">Durabilidad · última larga</div>
     <div id="durabilidad"></div>
   </div>
@@ -1737,6 +1786,7 @@ function page(): string {
     <div class="muted">Salidas recientes</div>
     <div class="chart" id="chartTss"></div>
     <div id="recientes"></div>
+    <div id="actividadDetalle"></div>
   </div>
   </div>
 <div class="panel" id="panel-entreno-mapa">
@@ -2030,6 +2080,21 @@ function page(): string {
   </div>
 <div class="panel" id="panel-carrera-avituallamiento">
 
+  <div class="card">
+    <div class="muted">Plan de alimentación W300 · 20 h desde las 22:00</div>
+    <div class="kpis">
+      <div class="kpi"><b>1.325 g</b><span>Hidratos en carrera</span></div>
+      <div class="kpi"><b>66 g/h</b><span>Media</span></div>
+      <div class="kpi"><b>3 × 160 mg</b><span>Cafeína</span></div>
+      <div class="kpi"><b>208,65 €</b><span>Compra Deporvillage</span></div>
+    </div>
+    <div id="planAlimentacion"></div>
+    <p class="muted">Reserva encima: 1 sobre extra de Maurten y 1 gel extra de limón. Si al amanecer desayunas de verdad, sustituye el gel de esa hora por bocadillo y café. Sales en cápsula según calor y sudor.</p>
+    <details class="actividad"><summary>Compra y sobrante para entrenos</summary>
+      <div id="compraAlimentacion"></div>
+      <p class="muted">El sobrante queda para tiradas largas de preparación: practica con los mismos productos que usarás en carrera.</p>
+    </details>
+  </div>
   <div class="card">
     <div class="muted">Avituallamiento</div>
     <div id="raceFuel"></div>
@@ -2902,7 +2967,9 @@ async function cargarEntreno(){
       fila("Calorías", a.calorias ? a.calorias + " kcal" : "–") +
       fila("Eficiencia", a.eficiencia != null ? a.eficiencia : "–") +
       fila("Temperatura", a.temperatura != null ? a.temperatura + " °C" : "–") +
-      zonas + "</details>";
+      zonas +
+      '<button class="secondary" data-detalle="' + a.id + '">Analizar salida: potencia, pulso y perfil</button>' +
+      "</details>";
   }).join("");
 }
 
@@ -3269,6 +3336,11 @@ function pintarDatosExtra(d){
 
 // --- Movilidad, discos, fases y simulador ---
 (function(){
+  $("fuelLarga").innerHTML =
+    fila("Larga 3 h", "180-240 g · 2 sobres Maurten + 1 gel + 1 barrita") +
+    fila("Larga 4 h", "240-320 g · 2 sobres Maurten + 2 geles + 1 barrita") +
+    fila("Larga 5-6 h", "320-450 g · 3 sobres Maurten + 2 geles + 2 barritas") +
+    fila("Cafeína", "solo en la segunda mitad y si la has practicado");
   var ejercicios = ["Cadera 90/90 · 2 min", "Gato-vaca · 1 min", "Rotación torácica · 2 min",
     "Tobillo contra pared · 2 min", "Isquios con banda · 2 min", "Respiración 4-6 · 3 min"];
   $("movilidadLista").innerHTML = ejercicios.map(function(e){
@@ -3328,6 +3400,68 @@ function pintarDatosExtra(d){
   $("simParadas").addEventListener("input", simulador);
   simulador();
 })();
+
+
+// --- Alimentación W300 (PDF de compra y uso) ---
+(function(){
+  var plan = [
+    ["22:00-23:00","250 ml Maurten + 1 barrita",75],["23:00-00:00","250 ml Maurten + 1 gel limón",90],
+    ["00:00-01:00","1 gel limón + 375 ml Hydrazero",50],["01:00-02:00","250 ml Maurten + 1 barrita",75],
+    ["02:00-03:00","250 ml Maurten + media barrita",58],["03:00-04:00","1 gel limón + 375 ml Hydrazero",50],
+    ["04:00-05:00","1 gel cafeína + 375 ml Hydrazero",50],["05:00-06:00","250 ml Maurten + 1 barrita",75],
+    ["06:00-07:00","250 ml Maurten + 1 gel limón",90],["07:00-08:00","1 gel limón + 375 ml Hydrazero",50],
+    ["08:00-09:00","250 ml Maurten + 1 barrita",75],["09:00-10:00","250 ml Maurten + media barrita",58],
+    ["10:00-11:00","1 gel cafeína + 375 ml Hydrazero",50],["11:00-12:00","1 gel limón + 375 ml Hydrazero",50],
+    ["12:00-13:00","250 ml Maurten + 1 barrita",75],["13:00-14:00","250 ml Maurten + 1 gel limón",90],
+    ["14:00-15:00","1 gel limón + 375 ml Hydrazero",50],["15:00-16:00","250 ml Maurten + 1 barrita",75],
+    ["16:00-17:00","250 ml Maurten + 1 gel cafeína",90],["17:00-18:00","1 gel limón + 375 ml Hydrazero",50],
+  ];
+  $("planAlimentacion").innerHTML = plan.map(function(h){
+    var cafeina = h[1].indexOf("cafeína") >= 0;
+    return fila(h[0] + " · " + h[1], h[2] + " g" + (cafeina ? ' <span class="estado ambar">160 mg cafeína</span>' : ""));
+  }).join("");
+  var compra = [
+    ["Maurten Drink Mix 320", "14 sobres", "6 + 1 reserva", "7-8 para entrenos"],
+    ["Barritas 226ERS Endurance Fuel", "24", "7", "17 para entrenos"],
+    ["Geles 226ERS limón", "12", "9 + 1 reserva", "2-3 para entrenos"],
+    ["Geles 226ERS lima cafeína", "6", "3", "3"],
+    ["Hydrazero limón", "20 sobres", "8", "12 para entrenos"],
+    ["Cápsulas de sales", "100", "según necesidad", "casi todo el bote"],
+  ];
+  $("compraAlimentacion").innerHTML = compra.map(function(c){
+    return fila(c[0], c[1]) + '<div class="muted">En carrera: ' + c[2] + " · Sobra: " + c[3] + "</div>";
+  }).join("");
+})();
+
+
+// --- Detalle de actividad ---
+document.addEventListener("click", async function(e){
+  var b = e.target.closest("[data-detalle]");
+  if (!b) return;
+  var caja = $("actividadDetalle");
+  caja.innerHTML = '<p class="muted">Cargando potencia, pulso, cadencia y perfil…</p>';
+  caja.scrollIntoView({ behavior: "smooth" });
+  var res = await fetch("/api/entreno/actividad/" + encodeURIComponent(b.getAttribute("data-detalle")));
+  var d = await res.json().catch(function(){ return {}; });
+  if (!res.ok) { caja.innerHTML = '<p class="warn">' + (d.error || "No se pudo cargar el detalle.") + "</p>"; return; }
+  caja.innerHTML =
+    '<div class="muted" style="margin-top:1rem">Potencia</div><div class="chart" id="detPotencia"></div>' +
+    '<div class="muted">Pulso y cadencia</div><div class="chart" id="detPulso"></div>' +
+    '<div class="muted">Perfil de altitud</div><div class="chart" id="detPerfil"></div>' +
+    '<div class="muted">Parciales cada 10 km</div><div id="detParciales"></div>';
+  lineChart($("detPotencia"), [{ name: "Potencia W", color: "#f6b81e", values: d.potencia }], "Potencia");
+  lineChart($("detPulso"), [
+    { name: "Pulso ppm", color: "#eb5757", values: d.pulso },
+    { name: "Cadencia rpm", color: "#35c4b5", values: d.cadencia },
+  ], "Pulso y cadencia");
+  lineChart($("detPerfil"), [{ name: "Altitud m", color: "#d8c49a", values: d.altitud }], "Perfil");
+  $("detParciales").innerHTML = d.parciales && d.parciales.length
+    ? d.parciales.map(function(p){
+        return fila("Km " + p.km, (p.minutos != null ? p.minutos + " min" : "–") +
+          (p.potencia ? " · " + p.potencia + " W" : "") + (p.fc ? " · FC " + p.fc : ""));
+      }).join("")
+    : '<p class="muted">Sin parciales: la salida no llega a 10 km o falta distancia en la fuente.</p>';
+});
 
 // --- Coach ---
 async function preguntarCoach(texto){
