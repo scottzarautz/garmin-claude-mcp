@@ -30,7 +30,7 @@ const INTERVALS_BASE = "https://intervals.icu/api/v1";
 const APP_PATHS = new Set([
   "/app", "/api/login", "/api/estado", "/api/ftp", "/api/subjetivo", "/api/export",
   "/api/diario", "/api/comida", "/api/alimentos", "/api/agua", "/api/habito", "/api/objetivos",
-  "/api/entreno", "/api/gimnasio", "/api/gimnasio/sesion", "/api/gimnasio/serie", "/api/gimnasio/finalizar", "/api/gimnasio/ejercicio",
+  "/api/entreno", "/api/carrera", "/api/carrera/ajustes", "/api/carrera/material", "/api/carrera/tolerancia", "/api/carrera/ruta", "/api/gimnasio", "/api/gimnasio/sesion", "/api/gimnasio/serie", "/api/gimnasio/finalizar", "/api/gimnasio/ejercicio",
 ]);
 
 export function isAppRoute(pathname: string) {
@@ -653,6 +653,70 @@ async function entreno(env: AppEnv) {
   };
 }
 
+
+// ---------------------------------------------------------------------------
+// Carrera W300 (fase 5)
+// ---------------------------------------------------------------------------
+
+async function carrera(env: AppEnv) {
+  const db = env.DB!;
+  const [settingsRows, checklist, tolerance] = await Promise.all([
+    db.prepare("SELECT key, value, source FROM settings WHERE key LIKE 'race_%'").all(),
+    db.prepare("SELECT * FROM race_checklist ORDER BY category, sort, item").all(),
+    db.prepare("SELECT * FROM tolerance_log ORDER BY date DESC, id DESC LIMIT 30").all(),
+  ]);
+  const s = Object.fromEntries((settingsRows.results as any[]).map((r) => [r.key, r]));
+  const get = (k: string, fallback: string) => s[k]?.value ?? fallback;
+  const distance = Number(get("race_distance_km", "310.7"));
+  const targetHours = Number(get("race_target_hours", "13.78"));
+  const carbsH = Number(get("race_carbs_g_h", "80"));
+  const fluidH = Number(get("race_fluid_l_h", "0.6"));
+  const sodiumL = Number(get("race_sodium_mg_l", "700"));
+  const raceDate = get("race_date", "2027-05-21");
+  const daysLeft = Math.ceil((new Date(`${raceDate}T12:00:00Z`).getTime() - new Date(`${localDate(env)}T12:00:00Z`).getTime()) / 86400000);
+  const ftpRow: any = await db.prepare("SELECT value FROM settings WHERE key = 'ftp_w'").first();
+  const ftp = Number(ftpRow?.value ?? 201);
+
+  const scenario = (name: string, speedFactor: number) => {
+    const hours = targetHours / speedFactor;
+    return {
+      nombre: name,
+      horas: round1(hours),
+      velocidad_kmh: round1(distance / hours),
+      hidratos_total_g: Math.round(carbsH * hours),
+      liquido_total_l: round1(fluidH * hours),
+      sodio_total_mg: Math.round(sodiumL * fluidH * hours),
+      bidones_750: Math.ceil((fluidH * hours) / 0.75),
+    };
+  };
+
+  let routeProfile: any = null;
+  try { routeProfile = s.race_route_profile?.value ? JSON.parse(s.race_route_profile.value) : null; } catch { routeProfile = null; }
+
+  return {
+    nombre: get("race_name", "W300"),
+    fecha: raceDate,
+    salida: get("race_start", "22:00"),
+    dias_restantes: daysLeft,
+    distancia_km: distance,
+    desnivel_m: Number(get("race_elevation_m", "4246")),
+    objetivo_horas: targetHours,
+    velocidad_objetivo_kmh: round1(distance / targetHours),
+    potencia_objetivo_w: [Math.round(ftp * 0.6), Math.round(ftp * 0.72)],
+    ftp_usado_w: ftp,
+    hidratos_g_h: carbsH,
+    liquido_l_h: fluidH,
+    sodio_mg_l: sodiumL,
+    cafeina_mg: Number(get("race_caffeine_mg", "200")),
+    escenarios: [scenario("Objetivo", 1), scenario("Conservador", 0.92), scenario("Supervivencia", 0.82)],
+    fuentes: Object.fromEntries(Object.entries(s).map(([k, v]: [string, any]) => [k, v.source])),
+    ruta: routeProfile,
+    material: checklist.results,
+    tolerancia: tolerance.results,
+    nota: "Datos provisionales de la app anterior y del GPX 2026. Confirmar fecha, recorrido, cortes y material obligatorio oficiales de 2027.",
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Rutas
 // ---------------------------------------------------------------------------
@@ -988,8 +1052,95 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
     return Response.json({ ok: true });
   }
 
+
+  if (request.method === "GET" && url.pathname === "/api/carrera") {
+    return Response.json(await carrera(env));
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/carrera/ajustes") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    const allowed: Record<string, [number, number]> = {
+      race_distance_km: [50, 600], race_elevation_m: [0, 12000], race_target_hours: [4, 40],
+      race_carbs_g_h: [20, 140], race_fluid_l_h: [0.2, 1.5], race_sodium_mg_l: [0, 2000], race_caffeine_mg: [0, 800],
+    };
+    const now = new Date().toISOString();
+    for (const [key, [lo, hi]] of Object.entries(allowed)) {
+      if (body?.[key] == null) continue;
+      const v = Number(body[key]);
+      if (!Number.isFinite(v) || v < lo || v > hi) return Response.json({ error: `${key} fuera de rango` }, { status: 400 });
+      await env.DB.prepare(
+        `INSERT INTO settings (key, value, source, updated_at) VALUES (?, ?, 'Editado por el usuario en /app', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, source = excluded.source, updated_at = excluded.updated_at`,
+      ).bind(key, String(v), now).run();
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(body?.race_date ?? ""))) {
+      await env.DB.prepare(
+        `INSERT INTO settings (key, value, source, updated_at) VALUES ('race_date', ?, 'Editado por el usuario en /app', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, source = excluded.source, updated_at = excluded.updated_at`,
+      ).bind(String(body.race_date), now).run();
+    }
+    await audit(env, "carrera_ajustes", body);
+    return Response.json({ ok: true });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/carrera/material") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    if (body?.add && String(body?.item ?? "").trim()) {
+      await env.DB.prepare("INSERT OR IGNORE INTO race_checklist (category, item, sort) VALUES (?, ?, 99)")
+        .bind(String(body.category ?? "Extra").slice(0, 40), String(body.item).slice(0, 120)).run();
+      return Response.json({ ok: true });
+    }
+    await env.DB.prepare("UPDATE race_checklist SET done = ? WHERE id = ?")
+      .bind(body?.done ? 1 : 0, Number(body?.id)).run();
+    return Response.json({ ok: true });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/carrera/tolerancia") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    if (!String(body?.product ?? "").trim()) return Response.json({ error: "Falta el producto" }, { status: 400 });
+    const score = body?.score == null || body.score === "" ? null : Math.round(Number(body.score));
+    if (score != null && (score < 1 || score > 5)) return Response.json({ error: "Tolerancia de 1 a 5" }, { status: 400 });
+    await env.DB.prepare(
+      "INSERT INTO tolerance_log (date, product, dose, score, symptoms, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    ).bind(localDate(env), String(body.product).slice(0, 120),
+      body?.dose ? String(body.dose).slice(0, 80) : null, score,
+      body?.symptoms ? String(body.symptoms).slice(0, 300) : null, new Date().toISOString()).run();
+    return Response.json({ ok: true });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/carrera/ruta") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    const points = Array.isArray(body?.points) ? body.points.slice(0, 400) : [];
+    if (points.length < 10) return Response.json({ error: "GPX sin puntos suficientes" }, { status: 400 });
+    const profile = {
+      distancia_km: Number(body.distance_km), desnivel_m: Number(body.elevation_m),
+      puntos: points, subido_en: new Date().toISOString(), fuente: "GPX subido por el usuario",
+    };
+    const now = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO settings (key, value, source, updated_at) VALUES ('race_route_profile', ?, 'GPX subido por el usuario', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, source = excluded.source, updated_at = excluded.updated_at`,
+      ).bind(JSON.stringify(profile), now),
+      env.DB.prepare(
+        `INSERT INTO settings (key, value, source, updated_at) VALUES ('race_distance_km', ?, 'GPX subido por el usuario', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, source = excluded.source, updated_at = excluded.updated_at`,
+      ).bind(String(profile.distancia_km), now),
+      env.DB.prepare(
+        `INSERT INTO settings (key, value, source, updated_at) VALUES ('race_elevation_m', ?, 'GPX subido por el usuario', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, source = excluded.source, updated_at = excluded.updated_at`,
+      ).bind(String(profile.desnivel_m), now),
+    ]);
+    await audit(env, "carrera_ruta_gpx", { distancia_km: profile.distancia_km, desnivel_m: profile.desnivel_m });
+    return Response.json({ ok: true });
+  }
+
   if (request.method === "GET" && url.pathname === "/api/export") {
-    const tables = ["settings", "ftp_history", "daily_subjective", "weight_log", "foods", "food_entries", "water_log", "habit_defs", "habit_log", "exercises", "routines", "routine_exercises", "gym_sessions", "gym_sets", "audit_log"];
+    const tables = ["settings", "ftp_history", "daily_subjective", "weight_log", "foods", "food_entries", "water_log", "habit_defs", "habit_log", "exercises", "routines", "routine_exercises", "gym_sessions", "gym_sets", "race_checklist", "tolerance_log", "audit_log"];
     const data: Record<string, unknown> = { exportado_en: new Date().toISOString() };
     for (const t of tables) {
       data[t] = (await env.DB.prepare(`SELECT * FROM ${t}`).all()).results;
@@ -1062,6 +1213,12 @@ function page(): string {
   .neutral{fill:#2a3644;stroke:#0b0f14;stroke-width:2}
   .heat-legend{display:flex;align-items:center;gap:.5rem;font-size:.75rem;color:var(--muted);margin-top:.5rem}
   .heat-legend .grad{flex:1;height:.55rem;border-radius:999px;background:linear-gradient(90deg,#26313f,#4cc2ff,#52d273,#ffd166,#ffb454,#ff6b6b)}
+  .subnav{display:flex;gap:.45rem;overflow-x:auto;padding:.2rem 0 .8rem;position:sticky;top:0;background:transparent;z-index:5}
+  .subnav button{width:auto;white-space:nowrap;background:#1b242f;color:var(--muted);border:1px solid var(--line);font-weight:700;font-size:.85rem;padding:.55rem .95rem;border-radius:999px;margin:0}
+  .subnav button.active{background:var(--accent);color:#14100a;border-color:var(--accent)}
+  .panel{display:none;animation:fade .25s ease}
+  .panel.active{display:block}
+  nav button{font-size:.72rem;padding:.45rem .45rem}
 </style></head><body>
 <header><div style="font-size:1.8rem">🐺</div><div><h1>The Wolf Race</h1><div class="sub">Datos propios · sin caja negra</div></div></header>
 
@@ -1074,6 +1231,8 @@ function page(): string {
 
 <div id="app" hidden>
   <section class="module active" id="mod-hoy"><h2>Hoy</h2>
+<div class="subnav"><button data-sub="hoy:resumen" class="active">Resumen</button><button data-sub="hoy:estado" class="">Cómo estoy</button><button data-sub="hoy:revision" class="">Revisión semanal</button></div>
+<div class="panel active" id="panel-hoy-resumen">
   <div class="card">
     <div class="muted">Recuperación · <span id="recFecha"></span></div>
     <div class="big" id="recScore">–</div>
@@ -1087,6 +1246,8 @@ function page(): string {
     <div class="chart" id="chartCarga"></div><p class="muted" id="cargaFormula"></p>
   </div>
 
+  </div>
+<div class="panel" id="panel-hoy-estado">
   <div class="card">
     <div class="muted">Cómo estás hoy · sin valores precargados</div>
     <div class="grid" id="subjetivo"></div>
@@ -1100,8 +1261,18 @@ function page(): string {
 
 
 
+  </div>
+<div class="panel" id="panel-hoy-revision">
+  <div class="card">
+    <div class="muted">Revisión semanal</div>
+    <div id="revisionSemanal"><p class="muted">Cargando…</p></div>
+    <p class="muted">Sin valores precargados: la revisión se construye con lo registrado, no con notas inventadas.</p>
+  </div>
+  </div>
   </section>
   <section class="module" id="mod-entreno"><h2>Entreno</h2>
+<div class="subnav"><button data-sub="entreno:semana" class="active">Semana</button><button data-sub="entreno:durabilidad" class="">Durabilidad</button><button data-sub="entreno:actividades" class="">Actividades</button></div>
+<div class="panel active" id="panel-entreno-semana">
   <div class="card">
     <div class="muted">Semana · planificado contra realizado</div>
     <div class="kpis" id="entrenoKpis"></div>
@@ -1114,17 +1285,24 @@ function page(): string {
     <div class="chart" id="chartIntensidad"></div>
     <div id="intensidadTexto"></div>
   </div>
+  </div>
+<div class="panel" id="panel-entreno-durabilidad">
   <div class="card">
     <div class="muted">Durabilidad · última larga</div>
     <div id="durabilidad"></div>
   </div>
+  </div>
+<div class="panel" id="panel-entreno-actividades">
   <div class="card">
     <div class="muted">Salidas recientes</div>
     <div class="chart" id="chartTss"></div>
     <div id="recientes"></div>
   </div>
+  </div>
   </section>
   <section class="module" id="mod-comida"><h2>Comida</h2>
+<div class="subnav"><button data-sub="comida:hoy" class="active">Hoy</button><button data-sub="comida:agua" class="">Agua y hábitos</button><button data-sub="comida:guia" class="">Guía</button></div>
+<div class="panel active" id="panel-comida-hoy">
   <div class="card">
     <div class="muted">Comida de hoy</div>
     <div class="big" id="kcalHoy">–</div>
@@ -1167,6 +1345,8 @@ function page(): string {
     </details>
   </div>
 
+  </div>
+<div class="panel" id="panel-comida-agua">
   <div class="card">
     <div class="muted">Agua de hoy</div>
     <div class="big" id="aguaHoy">–</div>
@@ -1186,8 +1366,18 @@ function page(): string {
   </div>
 
 
+  </div>
+<div class="panel" id="panel-comida-guia">
+  <div class="card">
+    <div class="muted">Guía de combustible</div>
+    <div id="guiaComida"></div>
+    <p class="muted">La guía se calcula con tus objetivos actuales. En salidas largas practica los hidratos por hora que luego usarás en carrera y registra la tolerancia en el módulo Carrera.</p>
+  </div>
+  </div>
   </section>
   <section class="module" id="mod-gimnasio"><h2>Gimnasio</h2>
+<div class="subnav"><button data-sub="gimnasio:mapa" class="active">Mapa muscular</button><button data-sub="gimnasio:sesion" class="">Sesión</button></div>
+<div class="panel active" id="panel-gimnasio-mapa">
   <div class="card">
     <div class="muted">Mapa muscular · series duras esta semana</div>
     <div class="bodymap">
@@ -1248,6 +1438,8 @@ function page(): string {
     <p class="muted">Toca un músculo para ver su volumen, su fatiga reciente y sus ejercicios. Como en GymMane y openGym, el color es el volumen semanal; el detalle, al tocar.</p>
     <div id="muscleDetail"></div>
   </div>
+  </div>
+<div class="panel" id="panel-gimnasio-sesion">
   <div class="card">
     <div class="muted">Gimnasio</div>
     <p class="warn" id="gymInterferencia"></p>
@@ -1277,8 +1469,87 @@ function page(): string {
     <p class="muted" id="gymMsg"></p>
   </div>
 
+  </div>
+  </section>
+  <section class="module" id="mod-carrera"><h2>Carrera</h2>
+<div class="subnav"><button data-sub="carrera:resumen" class="active">Resumen</button><button data-sub="carrera:ruta" class="">Ruta y ritmo</button><button data-sub="carrera:avituallamiento" class="">Avituallamiento</button><button data-sub="carrera:material" class="">Material</button></div>
+<div class="panel active" id="panel-carrera-resumen">
+
+  <div class="card">
+    <div class="muted">W300 · cuenta atrás</div>
+    <div class="big" id="raceCountdown">–</div>
+    <div class="kpis" id="raceKpis"></div>
+    <div id="raceResumen"></div>
+    <p class="warn" id="raceNota"></p>
+    <details><summary class="muted">Editar datos de carrera</summary>
+      <div class="grid">
+        <div><label>Fecha</label><input type="date" id="raceDate"></div>
+        <div><label>Distancia km</label><input type="number" step="0.1" id="raceDist" inputmode="decimal"></div>
+        <div><label>Desnivel m+</label><input type="number" id="raceElev" inputmode="numeric"></div>
+        <div><label>Objetivo horas</label><input type="number" step="0.1" id="raceHours" inputmode="decimal"></div>
+      </div>
+      <button class="secondary" id="raceSave">Guardar</button>
+    </details>
+  </div>
+  </div>
+<div class="panel" id="panel-carrera-ruta">
+
+  <div class="card">
+    <div class="muted">Ruta y ritmo</div>
+    <div class="chart" id="chartRuta"></div>
+    <div id="rutaTexto"></div>
+    <label>Subir GPX de la ruta</label>
+    <input type="file" id="gpxFile" accept=".gpx,application/gpx+xml">
+    <p class="muted" id="gpxMsg">El perfil se calcula en tu móvil desde el GPX y se guarda resumido en tu base de datos.</p>
+  </div>
+  <div class="card">
+    <div class="muted">Escenarios de ritmo</div>
+    <div id="raceEscenarios"></div>
+  </div>
+  </div>
+<div class="panel" id="panel-carrera-avituallamiento">
+
+  <div class="card">
+    <div class="muted">Avituallamiento</div>
+    <div id="raceFuel"></div>
+    <div class="grid">
+      <div><label>Hidratos g/h</label><input type="number" id="fuelCarbs" inputmode="numeric"></div>
+      <div><label>Líquido l/h</label><input type="number" step="0.1" id="fuelFluid" inputmode="decimal"></div>
+      <div><label>Sodio mg/l</label><input type="number" id="fuelSodium" inputmode="numeric"></div>
+      <div><label>Cafeína total mg</label><input type="number" id="fuelCaffeine" inputmode="numeric"></div>
+    </div>
+    <button class="secondary" id="fuelSave">Guardar plan</button>
+  </div>
+  <div class="card">
+    <div class="muted">Tolerancia practicada</div>
+    <div id="toleranciaLista"></div>
+    <label>Producto</label><input type="text" id="tolProduct" placeholder="Gel, barrita, isotónico…">
+    <div class="grid">
+      <div><label>Dosis</label><input type="text" id="tolDose" placeholder="1 gel/h"></div>
+      <div><label>Tolerancia 1-5</label><input type="number" min="1" max="5" id="tolScore" inputmode="numeric"></div>
+    </div>
+    <label>Síntomas</label><input type="text" id="tolSymptoms" placeholder="Vacío si nada">
+    <button id="tolAdd">Registrar práctica</button>
+    <p class="muted">Sin 5/5 precargado: solo cuenta lo que practiques en salidas reales.</p>
+  </div>
+  </div>
+<div class="panel" id="panel-carrera-material">
+
+  <div class="card">
+    <div class="muted">Material</div>
+    <div id="materialLista"></div>
+    <label>Añadir elemento</label>
+    <div class="grid">
+      <div><input type="text" id="matItem" placeholder="Elemento"></div>
+      <div><input type="text" id="matCat" placeholder="Categoría"></div>
+    </div>
+    <button class="secondary" id="matAdd">Añadir</button>
+  </div>
+  </div>
   </section>
   <section class="module" id="mod-datos"><h2>Datos</h2>
+<div class="subnav"><button data-sub="datos:ftp" class="active">FTP y zonas</button><button data-sub="datos:fuentes" class="">Fuentes y copia</button></div>
+<div class="panel active" id="panel-datos-ftp">
   <div class="card">
     <div class="muted">FTP único</div>
     <div class="big" id="ftpValor">–</div>
@@ -1297,10 +1568,13 @@ function page(): string {
     <p class="muted" id="ftpMsg"></p>
   </div>
 
+  </div>
+<div class="panel" id="panel-datos-fuentes">
   <div class="card">
     <div class="muted">Fuentes</div>
     <div id="fuentes"></div>
     <p><a href="/api/export">Descargar copia de tus datos (JSON)</a> · <a href="/notificaciones">Notificaciones</a></p>
+  </div>
   </div>
   </section>
   <nav id="mainNav">
@@ -1308,6 +1582,7 @@ function page(): string {
     <button data-mod="entreno">Entreno</button>
     <button data-mod="comida">Comida</button>
     <button data-mod="gimnasio">Gimnasio</button>
+    <button data-mod="carrera">Carrera</button>
     <button data-mod="datos">Datos</button>
   </nav>
 </div>
@@ -1370,6 +1645,7 @@ async function cargar(){
   cargarDiario();
   cargarGimnasio();
   cargarEntreno();
+  cargarCarrera();
   if (d.series) {
     lineChart($("chartCarga"), [
       { name: "Fitness CTL", color: "#52d273", values: d.series.map(function(s){ return s.ctl; }) },
@@ -1382,6 +1658,11 @@ async function cargar(){
       { name: "Sueño h", color: "#c77dff", values: d.series.map(function(s){ return s.sueno_h; }) },
     ], "Recuperación 6 semanas");
   }
+  $("revisionSemanal").innerHTML =
+    fila("Recuperación hoy", r && r.score != null ? r.score + "/100" : "sin datos") +
+    fila("Fitness · fatiga · forma", c ? c.ctl + " · " + c.atl + " · " + c.tsb : "sin datos") +
+    fila("Fitness 28 días", c && c.fitness_28d != null ? (c.fitness_28d >= 0 ? "+" : "") + c.fitness_28d : "–") +
+    '<p class="muted">El detalle de la semana está en Entreno, el diario en Comida y el gimnasio en su módulo. Aquí solo el resumen para revisar el domingo.</p>';
   $("fuentes").innerHTML = d.fuentes.map(function(s){
     var extra = s.capturado_en ? "capturado " + new Date(s.capturado_en).toLocaleString("es-ES") +
       " · último dato " + s.ultimo_dato + " · " + s.dias + " días" :
@@ -1415,6 +1696,13 @@ async function cargarDiario(){
       return { label: x.fecha.slice(8), value: x.kcal, color: x.kcal >= d.objetivo.kcal * 0.9 ? "#52d273" : "#ffb454" };
     }), "Kcal últimos 14 días");
   }
+  $("guiaComida").innerHTML =
+    fila("Descanso", d.objetivo.base_descanso_kcal + " kcal") +
+    fila("Con entreno", "base + gasto real del día") +
+    fila("Proteína", d.objetivo.protein_g + " g · " + Math.round(d.objetivo.protein_g / d.objetivo.peso_usado_kg * 10) / 10 + " g/kg") +
+    fila("Grasa", d.objetivo.fat_g + " g") +
+    fila("Agua", (d.agua.objetivo_ml / 1000) + " l") +
+    '<p class="muted">En carrera el objetivo es otro: mira el plan de avituallamiento en el módulo Carrera y practícalo en las largas.</p>';
   $("objBase").value = d.objetivo.base_descanso_kcal;
   $("objFat").value = d.objetivo.fat_g;
   $("objWater").value = d.agua.objetivo_ml;
@@ -1801,6 +2089,153 @@ async function cargarEntreno(){
       (a.desacoplamiento_pct != null ? " · desac. " + a.desacoplamiento_pct + "%" : "") + "</div>";
   }).join("");
 }
+
+
+// --- Pantallas dentro de cada módulo ---
+function showSub(module, sub){
+  var section = $("mod-" + module);
+  if (!section) return;
+  section.querySelectorAll(".panel").forEach(function(pn){ pn.classList.toggle("active", pn.id === "panel-" + module + "-" + sub); });
+  section.querySelectorAll(".subnav button").forEach(function(b){ b.classList.toggle("active", b.getAttribute("data-sub") === module + ":" + sub); });
+  window.scrollTo(0, 0);
+}
+document.querySelectorAll(".subnav button").forEach(function(b){
+  b.onclick = function(){
+    var parts = b.getAttribute("data-sub").split(":");
+    showSub(parts[0], parts[1]);
+  };
+});
+
+// --- Carrera ---
+async function cargarCarrera(){
+  var res = await fetch("/api/carrera");
+  if (!res.ok) return;
+  var d = await res.json();
+  $("raceCountdown").textContent = d.dias_restantes + " días";
+  $("raceKpis").innerHTML =
+    '<div class="kpi"><b>' + d.distancia_km + ' km</b><span>Distancia</span></div>' +
+    '<div class="kpi"><b>' + d.desnivel_m + ' m+</b><span>Desnivel</span></div>' +
+    '<div class="kpi"><b>' + d.velocidad_objetivo_kmh + ' km/h</b><span>Media objetivo</span></div>';
+  $("raceResumen").innerHTML =
+    fila("Fecha y salida", d.fecha + " · " + d.salida) +
+    fila("Objetivo", d.objetivo_horas + " h") +
+    fila("Potencia objetivo", d.potencia_objetivo_w[0] + "-" + d.potencia_objetivo_w[1] + " W") +
+    '<div class="muted">60-72 % de tu FTP vigente (' + d.ftp_usado_w + ' W). Si el FTP cambia, esto se recalcula solo.</div>' +
+    fila("Combustible", d.hidratos_g_h + " g/h · " + d.liquido_l_h + " l/h");
+  $("raceNota").textContent = d.nota;
+  $("raceDate").value = d.fecha;
+  $("raceDist").value = d.distancia_km;
+  $("raceElev").value = d.desnivel_m;
+  $("raceHours").value = d.objetivo_horas;
+  $("fuelCarbs").value = d.hidratos_g_h;
+  $("fuelFluid").value = d.liquido_l_h;
+  $("fuelSodium").value = d.sodio_mg_l;
+  $("fuelCaffeine").value = d.cafeina_mg;
+
+  if (d.ruta && d.ruta.puntos && d.ruta.puntos.length) {
+    lineChart($("chartRuta"), [{ name: "Altitud m", color: "#ffb454",
+      values: d.ruta.puntos.map(function(pt){ return pt[1]; }) }], "Perfil de la ruta");
+    $("rutaTexto").innerHTML = fila("GPX guardado", d.ruta.distancia_km + " km · " + d.ruta.desnivel_m + " m+") +
+      '<div class="muted">' + d.ruta.fuente + " · " + new Date(d.ruta.subido_en).toLocaleDateString("es-ES") + "</div>";
+  } else {
+    $("rutaTexto").innerHTML = '<p class="muted">Sin GPX guardado todavía. Sube el track y el perfil, la distancia y el desnivel se calculan de verdad, sin saltos imposibles.</p>';
+  }
+
+  $("raceEscenarios").innerHTML = d.escenarios.map(function(e){
+    return fila(e.nombre, e.horas + " h · " + e.velocidad_kmh + " km/h") +
+      '<div class="muted">' + e.hidratos_total_g + " g hidratos · " + e.liquido_total_l + " l · " +
+      e.sodio_total_mg + " mg sodio · " + e.bidones_750 + " bidones de 750 ml en total</div>";
+  }).join("");
+
+  var obj = d.escenarios[0];
+  $("raceFuel").innerHTML =
+    fila("Hidratos", d.hidratos_g_h + " g/h · " + obj.hidratos_total_g + " g en total") +
+    fila("Líquido", d.liquido_l_h + " l/h · " + obj.liquido_total_l + " l en total") +
+    fila("Sodio", d.sodio_mg_l + " mg/l · " + obj.sodio_total_mg + " mg en total") +
+    fila("Bidones de 750 ml", obj.bidones_750 + " en total, a rellenar en ruta") +
+    fila("Cafeína", d.cafeina_mg + " mg en total") +
+    '<p class="muted">El plan se practica en las largas y se ajusta con la tolerancia registrada abajo, no con valores precargados.</p>';
+
+  $("toleranciaLista").innerHTML = d.tolerancia.length
+    ? d.tolerancia.map(function(x){
+        return fila(x.fecha + " · " + x.product, (x.score == null ? "sin nota" : x.score + "/5")) +
+          '<div class="muted">' + [x.dose, x.symptoms].filter(Boolean).join(" · ") + "</div>";
+      }).join("")
+    : '<p class="muted">Nada practicado todavía.</p>';
+
+  var cats = {};
+  d.material.forEach(function(m){ (cats[m.category] = cats[m.category] || []).push(m); });
+  $("materialLista").innerHTML = Object.keys(cats).map(function(cat){
+    return '<p class="muted" style="text-transform:uppercase;letter-spacing:.08em;font-weight:700">' + cat + "</p>" +
+      cats[cat].map(function(m){
+        return '<label class="row" style="color:#f2f5f7"><span>' + m.item + '</span>' +
+          '<input type="checkbox" style="width:auto" data-material="' + m.id + '"' + (m.done ? " checked" : "") + "></label>";
+      }).join("");
+  }).join("");
+  document.querySelectorAll("[data-material]").forEach(function(cb){
+    cb.onchange = async function(){
+      await postJson("/api/carrera/material", { id: Number(cb.getAttribute("data-material")), done: cb.checked });
+    };
+  });
+}
+
+$("raceSave").onclick = async function(){
+  await postJson("/api/carrera/ajustes", { race_date: $("raceDate").value,
+    race_distance_km: Number($("raceDist").value), race_elevation_m: Number($("raceElev").value),
+    race_target_hours: Number($("raceHours").value) });
+  cargarCarrera();
+};
+$("fuelSave").onclick = async function(){
+  await postJson("/api/carrera/ajustes", { race_carbs_g_h: Number($("fuelCarbs").value),
+    race_fluid_l_h: Number($("fuelFluid").value), race_sodium_mg_l: Number($("fuelSodium").value),
+    race_caffeine_mg: Number($("fuelCaffeine").value) });
+  cargarCarrera();
+};
+$("tolAdd").onclick = async function(){
+  var r = await postJson("/api/carrera/tolerancia", { product: $("tolProduct").value,
+    dose: $("tolDose").value, score: $("tolScore").value, symptoms: $("tolSymptoms").value });
+  if (r.ok) { $("tolProduct").value = ""; cargarCarrera(); }
+};
+$("matAdd").onclick = async function(){
+  if (!$("matItem").value.trim()) return;
+  await postJson("/api/carrera/material", { add: true, item: $("matItem").value.trim(), category: $("matCat").value.trim() || "Extra" });
+  $("matItem").value = "";
+  cargarCarrera();
+};
+$("gpxFile").onchange = async function(){
+  var file = $("gpxFile").files[0];
+  if (!file) return;
+  $("gpxMsg").textContent = "Leyendo GPX…";
+  var text = await file.text();
+  var pts = [];
+  var re = /<trkpt[^>]*lat="([\d.-]+)"[^>]*lon="([\d.-]+)"[^>]*>([\s\S]*?)<\/trkpt>/g;
+  var m;
+  while ((m = re.exec(text)) !== null) {
+    var ele = /<ele>([\d.-]+)<\/ele>/.exec(m[3]);
+    pts.push([Number(m[1]), Number(m[2]), ele ? Number(ele[1]) : 0]);
+  }
+  if (pts.length < 10) { $("gpxMsg").textContent = "No se encontraron puntos en el GPX."; return; }
+  var dist = 0, elev = 0;
+  var rad = Math.PI / 180;
+  for (var i = 1; i < pts.length; i++) {
+    var dLat = (pts[i][0] - pts[i-1][0]) * rad, dLon = (pts[i][1] - pts[i-1][1]) * rad;
+    var a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+      Math.cos(pts[i-1][0] * rad) * Math.cos(pts[i][0] * rad) * Math.sin(dLon/2) * Math.sin(dLon/2);
+    dist += 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    var dEle = pts[i][2] - pts[i-1][2];
+    if (dEle > 0) elev += dEle;
+  }
+  var step = Math.max(1, Math.floor(pts.length / 300));
+  var sampled = [];
+  var acc = 0;
+  for (var j = 0; j < pts.length; j += step) sampled.push([Math.round(j / pts.length * dist * 10) / 10, Math.round(pts[j][2])]);
+  var r = await postJson("/api/carrera/ruta", {
+    distance_km: Math.round(dist * 10) / 10, elevation_m: Math.round(elev), points: sampled });
+  $("gpxMsg").textContent = r.ok
+    ? "Ruta guardada: " + (Math.round(dist * 10) / 10) + " km, " + Math.round(elev) + " m+."
+    : "No se pudo guardar la ruta.";
+  if (r.ok) cargarCarrera();
+};
 
 $("loginBtn").onclick = async function(){
   var res = await fetch("/api/login", { method:"POST", headers:{"content-type":"application/json"},

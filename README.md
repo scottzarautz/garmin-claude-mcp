@@ -172,6 +172,17 @@ front/back muscle map coloured by weekly hard-set volume, in the style of
 GymMane and openGym; tapping a muscle shows its weekly volume, 48 h fatigue
 and catalogue exercises.
 
+Phase 5 adds the Carrera module and a screen-based structure like the
+original app: each module has its own sub-screens (Hoy: Resumen, Cómo estoy,
+Revisión semanal; Entreno: Semana, Durabilidad, Actividades; Comida: Hoy,
+Agua y hábitos, Guía; Gimnasio: Mapa muscular, Sesión; Carrera: Resumen,
+Ruta y ritmo, Avituallamiento, Material; Datos: FTP y zonas, Fuentes y
+copia), so no screen is one long scroll. Carrera includes a countdown,
+editable race data, pace scenarios with fuel and bottle totals, GPX upload
+with the elevation profile computed in the browser, a fuelling plan with
+sodium and caffeine, a practised-tolerance log with nothing pre-filled, and
+a material checklist with night-ride redundancy.
+
 ## Known issues and limits
 
 - **Claude's free plan allows one custom connector.** This uses that slot.
