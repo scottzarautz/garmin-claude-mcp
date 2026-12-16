@@ -10,3 +10,8 @@ INTERVALS_ATHLETE_ID=i123456
 # Password you will type when connecting Claude. Generate with:
 #   openssl rand -hex 32
 MCP_PASSWORD=generate_a_long_random_string
+
+# Web Push keys for notifications. Generate a pair with:
+#   npx @pushforge/builder vapid
+VAPID_PUBLIC_KEY=<public key>
+VAPID_PRIVATE_JWK=<private key JWK as one-line JSON>

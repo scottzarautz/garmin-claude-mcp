@@ -15,6 +15,7 @@
     "@cloudflare/workers-oauth-provider": "^0.10.3",
     "@modelcontextprotocol/sdk": "1.30.0",
     "@modelcontextprotocol/server": "2.0.0",
+    "@pushforge/builder": "^2.0.5",
     "agents": "^0.20.1",
     "zod": "^4.4.3"
   },
@@ -36,6 +37,12 @@
       },
       "MCP_PASSWORD": {
         "description": "Password you will type when connecting Claude. Generate with: openssl rand -hex 32"
+      },
+      "VAPID_PUBLIC_KEY": {
+        "description": "Web Push public key. Generate a pair with: npx @pushforge/builder vapid"
+      },
+      "VAPID_PRIVATE_JWK": {
+        "description": "Web Push private key as a JWK JSON string, from the same command. Keep it secret."
       }
     }
   }

@@ -84,6 +84,41 @@ Then create it, and list my upcoming events so I can confirm it landed.
 
 Then open Garmin Connect and check tomorrow's date.
 
+## Push notifications
+
+The Worker can also send native Web Push notifications to your phone, using
+the intervals.icu data it already has access to:
+
+| When (Europe/Madrid) | Notice |
+| --- | --- |
+| 07:30 | Recovery summary: sleep, HRV and resting heart rate |
+| 07:30-11:00 | Low-recovery alert, only when HRV, resting HR or sleep is out of your normal range |
+| 20:00 | Tomorrow's planned workout, or a rest-day note |
+| Sunday 18:00 | Weekly review: cycling hours vs plan and fitness (CTL) trend |
+
+Setup:
+
+1. Generate a VAPID key pair: `npx @pushforge/builder vapid`
+2. Store both halves as secrets and check the contact in
+   `VAPID_SUBJECT` in `wrangler.jsonc` (change `PUSH_TIMEZONE` too if you are
+   not in Europe/Madrid):
+
+   ```bash
+   npx wrangler secret put VAPID_PUBLIC_KEY
+   npx wrangler secret put VAPID_PRIVATE_JWK
+   npm run deploy
+   ```
+
+3. Open `https://garmin-claude-mcp.<subdomain>.workers.dev/notificaciones`
+   on your phone, type your `MCP_PASSWORD`, and tap **Activar
+   notificaciones**. Use **Enviar una de prueba** to check it arrives. On
+   iPhone, add the page to the Home Screen first and open it from there.
+
+Subscriptions are stored in the existing KV namespace under a `push:` prefix,
+and a cron trigger runs every 30 minutes to send whichever notice is due.
+Food, water and habits logged elsewhere are not visible to this Worker, so
+there are no reminders based on those.
+
 ## Known issues and limits
 
 - **Claude's free plan allows one custom connector.** This uses that slot.

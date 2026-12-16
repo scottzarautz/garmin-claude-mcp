@@ -4,6 +4,7 @@ import { z } from "zod";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
 import { garminDaily, garminSleep, garminCreateWorkout, garminSetWeight, garminAddHydration, garminActivity } from "./garmin";
 import { gearsFromFit } from "./fit";
+import { handlePushRequest, isPushRoute, runPushSchedule } from "./push";
 
 const BASE = "https://intervals.icu/api/v1";
 
@@ -349,7 +350,7 @@ const defaultHandler = {
   },
 };
 
-export default new OAuthProvider({
+const oauth = new OAuthProvider({
   apiRoute: "/mcp",
   apiHandler: MyMCP.serve("/mcp") as any,
   defaultHandler: defaultHandler as any,
@@ -357,3 +358,13 @@ export default new OAuthProvider({
   tokenEndpoint: "/token",
   clientRegistrationEndpoint: "/register",
 });
+
+export default {
+  async fetch(request: Request, env: any, ctx: ExecutionContext) {
+    if (isPushRoute(new URL(request.url).pathname)) return handlePushRequest(request, env);
+    return oauth.fetch(request, env, ctx);
+  },
+  async scheduled(_controller: ScheduledController, env: any, ctx: ExecutionContext) {
+    ctx.waitUntil(runPushSchedule(env));
+  },
+};
