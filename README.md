@@ -167,7 +167,10 @@ CTL/ATL/TSB and recovery trends over six weeks, planned vs done minutes per
 day with compliance counted only up to today, seven-day intensity distribution,
 durability of the latest long ride (power/HR decoupling between halves and
 first vs last hour from intervals.icu streams), TSS per ride, macro donut,
-14-day kcal trend and muscle-group volume bars.
+14-day kcal trend and muscle-group volume bars. The gym module opens with a
+front/back muscle map coloured by weekly hard-set volume, in the style of
+GymMane and openGym; tapping a muscle shows its weekly volume, 48 h fatigue
+and catalogue exercises.
 
 ## Known issues and limits
 
