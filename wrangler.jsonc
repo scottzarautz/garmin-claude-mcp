@@ -8,6 +8,17 @@
     "enabled": true
   },
   "upload_source_maps": true,
+  // Push notifications: the cron runs every 30 minutes (UTC) and src/push.ts
+  // works out from PUSH_TIMEZONE which notice is due, so daylight saving is
+  // handled there rather than in this schedule.
+  "triggers": {
+    "crons": ["0,30 * * * *"]
+  },
+  "vars": {
+    "PUSH_TIMEZONE": "Europe/Madrid",
+    // Contact the push services can reach you at; change to your own email.
+    "VAPID_SUBJECT": "mailto:tu-correo@example.com"
+  },
   // The id below is a placeholder. Deploy to Cloudflare replaces it with a
   // freshly provisioned namespace. Deploying manually? Run
   // `npx wrangler kv namespace create OAUTH_KV` and paste the real id here.
