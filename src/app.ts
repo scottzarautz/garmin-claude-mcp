@@ -1044,7 +1044,8 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
         env.DB!.prepare("SELECT value FROM settings WHERE key = ?").bind("ftp_w").first().then((r: any) => Number(r?.value) || 201).catch(() => 201),
       ]);
       const by: Record<string, any[]> = {};
-      for (const s of raw) by[s.type] = s.data ?? [];
+      const rawBy: Record<string, any> = {};
+      for (const s of raw) { by[s.type] = s.data ?? []; rawBy[s.type] = s; }
       const time = by.time ?? [], dist = by.distance ?? [], watts = by.watts ?? [],
         hr = by.heartrate ?? [], cad = by.cadence ?? [], alt = by.altitude ?? [];
       const n = Math.max(time.length, dist.length, watts.length);
@@ -1134,6 +1135,10 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
         latlng = brutoLatlng.filter((v: any) => Array.isArray(v) && typeof v[0] === "number");
       } else if (brutoLatlng && Array.isArray(brutoLatlng.lat) && Array.isArray(brutoLatlng.lng)) {
         latlng = brutoLatlng.lat.map((la: number, i: number) => [la, brutoLatlng.lng[i]]);
+      }
+      if (!latlng.length && rawBy.latlng && Array.isArray(rawBy.latlng.data) && Array.isArray(rawBy.latlng.data2)) {
+        latlng = rawBy.latlng.data.map((la: number, i: number) => [la, rawBy.latlng.data2[i]])
+          .filter((v: any) => typeof v[0] === "number" && typeof v[1] === "number");
       }
       const ruta = latlng.filter((_: any, i: number) => i % Math.max(1, Math.floor(latlng.length / 300)) === 0);
       const marchas = new Map<string, number>();
