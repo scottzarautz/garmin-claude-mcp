@@ -1040,7 +1040,7 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
     try {
       const id = decodeURIComponent(url.pathname.split("/").pop() ?? "");
       const [raw, ftpW] = await Promise.all([
-        icu(env, `/activity/${encodeURIComponent(id)}/streams?types=time,distance,watts,heartrate,cadence,altitude,velocity_smooth,latlng,gear`) as Promise<any[]>,
+        icu(env, `/activity/${encodeURIComponent(id)}/streams?types=time,distance,watts,heartrate,cadence,altitude,velocity_smooth,latlng`) as Promise<any[]>,
         env.DB!.prepare("SELECT value FROM settings WHERE key = ?").bind("ftp_w").first().then((r: any) => Number(r?.value) || 201).catch(() => 201),
       ]);
       const by: Record<string, any[]> = {};
@@ -1601,9 +1601,9 @@ function page(): string {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>The Wolf Race</title>
 <style>
-  :root{color-scheme:dark;--bg:#060707;--card:#141516;--card2:#1a1b1c;--line:#2a2c2e;--text:#f5f5f0;--muted:#b9bbb5;--faint:#8b8e89;--accent:#f6b81e;--good:#8ed081;--teal:#35c4b5;--blue:#4ea8de;--purple:#b388ff;--orange:#f2994a;--bad:#eb5757}
+  :root{color-scheme:dark;--bg:#050505;--card:#111111;--card2:#1a1b1c;--line:#2a2c2e;--text:#f5f5f0;--muted:#b9bbb5;--faint:#8b8e89;--accent:#f2a81c;--good:#8ed081;--teal:#35c4b5;--blue:#4ea8de;--purple:#b388ff;--orange:#f2994a;--bad:#eb5757}
   *{box-sizing:border-box}
-  body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:.8rem 1rem 7rem;max-width:44rem;margin-inline:auto;font-size:15.5px;line-height:1.45;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:.8rem 1rem 7rem;max-width:44rem;margin-inline:auto;font-size:15.5px;line-height:1.45;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
   header{display:flex;align-items:center;gap:.7rem;background:rgba(14,15,16,.92);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:18px;padding:.75rem 1rem;margin-bottom:.6rem;position:sticky;top:.6rem;z-index:40}
   header h1{font-size:1.15rem;margin:0;font-weight:800;letter-spacing:-.02em}
   header .sub{color:var(--faint);font-size:.75rem}
@@ -1618,10 +1618,10 @@ function page(): string {
   .row{display:flex;justify-content:space-between;gap:1rem;padding:.45rem 0;border-bottom:1px solid rgba(255,255,255,.06)}
   .row:last-child{border-bottom:0}
   input,select,textarea,button{width:100%;padding:.75rem .9rem;border-radius:12px;border:1px solid var(--line);background:#0a0b0c;color:var(--text);margin:.3rem 0;font-size:1rem;font-family:inherit}
-  button{background:var(--accent);color:#14100a;font-weight:800;border:0;cursor:pointer;border-radius:999px}
+  button{background:var(--accent);color:#14100a;font-weight:800;border:0;cursor:pointer;border-radius:16px;min-height:3.4rem}
   .seg{display:flex;gap:.35rem;background:#0a0b0c;border:1px solid var(--line);border-radius:999px;padding:.3rem;margin:.7rem 0}
   .seg button{flex:1;width:auto;background:transparent;color:var(--muted);border:none;padding:.55rem .3rem;font-size:.82rem;margin:0;border-radius:999px;font-weight:700}
-  .seg button.active{background:#f5f5f0;color:#0a0b0c}
+  .seg button.active{background:#2a1d00;color:#fff;box-shadow:inset 0 0 0 2px #e8a317}
   #errorBanner{display:none;background:#3a1414;border:1px solid #eb5757;color:#ffd7d7;border-radius:14px;padding:.8rem 1rem;margin:.8rem 0;font-size:.9rem}
   .macrobar{height:.55rem;background:#1a1b1c;border-radius:999px;overflow:hidden;margin:.25rem 0 .7rem}
   .macrobar i{display:block;height:100%;border-radius:999px}
@@ -1674,8 +1674,8 @@ function page(): string {
   .estado.rojo{background:#3a1414;color:#ff8a8a}
   .estado.azul{background:#12283a;color:#7cc4ff}
   .subnav::-webkit-scrollbar{display:none}
-  .subnav button{width:auto;white-space:nowrap;background:transparent;color:var(--muted);border:1px solid transparent;font-weight:600;font-size:.88rem;padding:.5rem 1rem;border-radius:999px;margin:0}
-  .subnav button.active{background:#f5f5f0;color:#0a0b0c;border-color:#f5f5f0}
+  .subnav button{width:auto;white-space:nowrap;background:transparent;color:#9a9a9a;border:1px solid #4a4a4a;min-height:3rem;font-weight:600;font-size:.88rem;padding:.5rem 1rem;border-radius:999px;margin:0}
+  .subnav button.active{background:#2a1d00;color:#fff;border:2px solid #e8a317}
   .panel{display:none;animation:fade .25s ease}
   .panel.active{display:block}
   .chat{display:flex;flex-direction:column;gap:.6rem;margin:.6rem 0}
@@ -1695,7 +1695,7 @@ function page(): string {
   .stacked{display:flex;height:.8rem;border-radius:999px;overflow:hidden;margin:.6rem 0}
   .stacked i{display:block;height:100%}
 </style></head><body>
-<header><div style="font-size:1.7rem;filter:grayscale(1) brightness(2.2)">🐺</div><div><h1>The Wolf Race</h1><div class="sub">Datos propios · sin caja negra</div></div><div class="spacer"></div><span class="pill" id="headerDays">W300</span><span class="pill"><span class="dot"></span>Conectado</span></header>
+<header><svg width="38" height="38" viewBox="0 0 100 100" aria-label="Lobo" role="img"><path fill="#f5f5f0" d="M18 8 L34 26 L50 18 L66 26 L82 8 L80 38 L88 52 L72 58 L64 82 L50 94 L36 82 L28 58 L12 52 L20 38 Z"/><path fill="#060707" d="M34 44 L44 48 L36 54 Z M66 44 L56 48 L64 54 Z M44 72 L56 72 L50 82 Z"/></svg><div><h1>The Wolf Race</h1><div class="sub">Datos propios · sin caja negra</div></div><div class="spacer"></div><span class="pill" id="headerDays">W300</span><span class="pill"><span class="dot"></span>Conectado</span></header>
 
 <div class="card" id="login">
   <p class="muted">Tu contraseña de siempre, la misma del MCP. Queda guardada solo como cookie de sesión en este dispositivo.</p>
@@ -2800,7 +2800,7 @@ try { var savedMod = localStorage.getItem("wolf-modulo"); if (savedMod) showModu
 
 // --- Gráficos SVG sin librerías ---
 function lineChart(el, series, titulo){
-  var W = 640, H = 190, pad = 14;
+  var W = 640, H = 210, pad = 14, padL = 52;
   var all = [];
   series.forEach(function(s){ s.values.forEach(function(v){ if (v != null) all.push(v); }); });
   if (!all.length) { el.innerHTML = '<p class="muted">Sin datos todavía.</p>'; return; }
@@ -2808,7 +2808,7 @@ function lineChart(el, series, titulo){
   if (max === min) { max += 1; min -= 1; }
   var gid = "g" + Math.random().toString(36).slice(2, 8);
   function punto(v, i, n){
-    var x = pad + (W - 2 * pad) * (n <= 1 ? 0 : i / (n - 1));
+    var x = padL + (W - padL - pad) * (n <= 1 ? 0 : i / (n - 1));
     var y = H - pad - (H - 2 * pad) * ((v - min) / (max - min));
     return [x, y];
   }
@@ -2837,9 +2837,11 @@ function lineChart(el, series, titulo){
     '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1">' +
     '<stop offset="0" stop-color="' + series[0].color + '" stop-opacity=".28"/>' +
     '<stop offset="1" stop-color="' + series[0].color + '" stop-opacity="0"/></linearGradient></defs>' +
-    [0.25, 0.5, 0.75].map(function(f){
+    [0, 0.25, 0.5, 0.75, 1].map(function(f){
       var y = pad + (H - 2 * pad) * f;
-      return '<line x1="' + pad + '" x2="' + (W - pad) + '" y1="' + y + '" y2="' + y + '" stroke="#232526" stroke-width="1"/>';
+      var val = max - (max - min) * f;
+      return '<line x1="' + padL + '" x2="' + (W - pad) + '" y1="' + y + '" y2="' + y + '" stroke="' + (f === 1 ? "#3a3d3f" : "#202223") + '" stroke-width="1"/>' +
+        '<text x="' + (padL - 8) + '" y="' + (y + 4) + '" text-anchor="end" font-size="13" fill="#8b8e89">' + (Math.abs(val) >= 100 ? Math.round(val) : val.toFixed(0)) + '</text>';
     }).join("") + paths + "</svg>" +
     '<div class="legend"><span>min ' + Math.round(min * 10) / 10 + " · max " + Math.round(max * 10) / 10 + "</span>" + series.map(function(s){
       var vals = s.values.filter(function(v){ return v != null; });
