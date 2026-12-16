@@ -30,7 +30,7 @@ const INTERVALS_BASE = "https://intervals.icu/api/v1";
 const APP_PATHS = new Set([
   "/app", "/api/login", "/api/estado", "/api/ftp", "/api/subjetivo", "/api/export",
   "/api/diario", "/api/comida", "/api/alimentos", "/api/agua", "/api/habito", "/api/objetivos",
-  "/api/gimnasio", "/api/gimnasio/sesion", "/api/gimnasio/serie", "/api/gimnasio/finalizar", "/api/gimnasio/ejercicio",
+  "/api/entreno", "/api/gimnasio", "/api/gimnasio/sesion", "/api/gimnasio/serie", "/api/gimnasio/finalizar", "/api/gimnasio/ejercicio",
 ]);
 
 export function isAppRoute(pathname: string) {
@@ -257,6 +257,13 @@ async function estado(env: AppEnv) {
     },
     peso: weightRow ? { kg: num(weightRow.weight), fecha_dato: String(weightRow.id), fuente: "intervals.icu" } : null,
     subjetivo_hoy: subjective ?? null,
+    series: rows.map((r) => ({
+      fecha: String(r.id), ctl: num(r.ctl), atl: num(r.atl),
+      tsb: num(r.ctl) != null && num(r.atl) != null ? round1(num(r.ctl)! - num(r.atl)!) : null,
+      hrv: num(r.hrv), rhr: num(r.restingHR),
+      sueno_h: num(r.sleepSecs) != null ? round1(num(r.sleepSecs)! / 3600) : null,
+      peso: num(r.weight),
+    })),
     fuentes: [
       { nombre: "intervals.icu", capturado_en: fetchedAt, dias: rows.length, ultimo_dato: rows.length ? String(rows[rows.length - 1].id) : null },
       { nombre: "Base de datos propia (D1)", ultimo_snapshot: lastSnapshot ?? null },
@@ -322,6 +329,19 @@ async function diario(env: AppEnv, date: string) {
   const carbsG = Math.max(0, Math.round((objetivoKcal - proteinG * 4 - fatG * 9) / 4));
 
   const doneMap = Object.fromEntries((habitLog.results as any[]).map((r) => [r.habit, r.done === 1]));
+  const trendRows = (await db.prepare(
+    `SELECT date, SUM(kcal) AS kcal, SUM(protein_g) AS protein_g FROM food_entries
+     WHERE date >= ? GROUP BY date ORDER BY date`,
+  ).bind(addDays(date, -13)).all()).results as any[];
+  const waterRows = (await db.prepare(
+    "SELECT date, SUM(ml) AS ml FROM water_log WHERE date >= ? GROUP BY date ORDER BY date",
+  ).bind(addDays(date, -13)).all()).results as any[];
+  const tendencia = Array.from({ length: 14 }, (_, i) => {
+    const d = addDays(date, i - 13);
+    const f = trendRows.find((r) => r.date === d);
+    const w = waterRows.find((r) => r.date === d);
+    return { fecha: d, kcal: Math.round(num(f?.kcal) ?? 0), proteina_g: Math.round(num(f?.protein_g) ?? 0), agua_ml: Number(w?.ml ?? 0) };
+  });
   return {
     fecha: date,
     comidas: rows,
@@ -341,6 +361,7 @@ async function diario(env: AppEnv, date: string) {
     agua: { ml: Number(water?.total ?? 0), objetivo_ml: waterGoal },
     habitos: (habitDefs.results as any[]).map((r) => ({ habit: r.habit, done: doneMap[r.habit] ?? false })),
     catalogo: foods.results,
+    tendencia,
   };
 }
 
@@ -485,6 +506,153 @@ async function gimnasio(env: AppEnv) {
   };
 }
 
+
+// ---------------------------------------------------------------------------
+// Análisis de entreno (fase 4)
+// ---------------------------------------------------------------------------
+
+function mondayOf(date: string): string {
+  const d = new Date(`${date}T12:00:00Z`);
+  const dow = (d.getUTCDay() + 6) % 7;
+  return addDays(date, -dow);
+}
+
+async function entreno(env: AppEnv) {
+  const date = localDate(env);
+  const monday = mondayOf(date);
+  const sunday = addDays(monday, 6);
+  const [activities, events] = await Promise.all([
+    icu(env, `/athlete/${env.INTERVALS_ATHLETE_ID}/activities?oldest=${addDays(date, -42)}`) as Promise<any[]>,
+    icu(env, `/athlete/${env.INTERVALS_ATHLETE_ID}/events?oldest=${monday}&newest=${sunday}`) as Promise<any[]>,
+  ]);
+  const rides = activities
+    .filter((a) => /ride|bike|cycling/i.test(String(a.type ?? "")))
+    .sort((a, b) => String(b.start_date_local).localeCompare(String(a.start_date_local)));
+  const secs = (a: any) => num(a.moving_time) ?? num(a.elapsed_time) ?? 0;
+  const eventSecs = (e: any) => num(e.moving_time) ?? num(e.elapsed_time) ?? num(e.duration) ?? num(e.workout_doc?.duration) ?? 0;
+
+  const weekRides = rides.filter((a) => {
+    const d = String(a.start_date_local).slice(0, 10);
+    return d >= monday && d <= sunday;
+  });
+  const planned = events.filter((e) => e.category === "WORKOUT");
+  const plannedPast = planned.filter((e) => String(e.start_date_local).slice(0, 10) <= date);
+  const plannedSecs = planned.reduce((s, e) => s + eventSecs(e), 0);
+  const plannedPastSecs = plannedPast.reduce((s, e) => s + eventSecs(e), 0);
+  const doneSecs = weekRides.reduce((s, a) => s + secs(a), 0);
+  const tss = (rows: any[]) => Math.round(rows.reduce((s, a) => s + (num(a.icu_training_load) ?? 0), 0));
+
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = addDays(monday, i);
+    const dayPlanned = planned.filter((e) => String(e.start_date_local).slice(0, 10) === d);
+    const dayDone = weekRides.filter((a) => String(a.start_date_local).slice(0, 10) === d);
+    return {
+      fecha: d,
+      futuro: d > date,
+      planificado: dayPlanned.map((e) => ({ nombre: e.name ?? e.type, minutos: Math.round(eventSecs(e) / 60) })),
+      realizado: dayDone.map((a) => ({ nombre: a.name ?? a.type, minutos: Math.round(secs(a) / 60), tss: Math.round(num(a.icu_training_load) ?? 0) })),
+    };
+  });
+
+  // Distribución de intensidad 7 días desde los tiempos en zona de intervals.
+  const last7 = rides.filter((a) => String(a.start_date_local).slice(0, 10) >= addDays(date, -6));
+  const zoneSecs: number[] = [];
+  for (const a of last7) {
+    const zones = Array.isArray(a.icu_zone_times) ? a.icu_zone_times : [];
+    zones.forEach((z: any, i: number) => {
+      const v = typeof z === "number" ? z : num(z?.secs) ?? num(z?.time) ?? 0;
+      zoneSecs[i] = (zoneSecs[i] ?? 0) + v;
+    });
+  }
+  const zoneTotal = zoneSecs.reduce((a, b) => a + b, 0);
+  const intensidad = zoneTotal > 0
+    ? {
+        zonas_pct: zoneSecs.map((s) => Math.round((s / zoneTotal) * 100)),
+        z1_z2_pct: Math.round((((zoneSecs[0] ?? 0) + (zoneSecs[1] ?? 0)) / zoneTotal) * 100),
+        objetivo_z1_z2_pct: 80,
+        nota: "Tiempo en zonas de potencia de los últimos 7 días, según intervals.icu.",
+      }
+    : null;
+
+  const recientes = rides.slice(0, 10).map((a) => {
+    const avg = num(a.icu_average_watts) ?? num(a.average_watts);
+    const np = num(a.icu_weighted_avg_watts);
+    return {
+      fecha: String(a.start_date_local).slice(0, 10),
+      nombre: a.name ?? a.type,
+      minutos: Math.round(secs(a) / 60),
+      km: num(a.distance) != null ? round1(num(a.distance)! / 1000) : null,
+      desnivel_m: num(a.total_elevation_gain) != null ? Math.round(num(a.total_elevation_gain)!) : null,
+      potencia_media: avg != null ? Math.round(avg) : null,
+      np: np != null ? Math.round(np) : null,
+      variabilidad: avg && np ? round1(np / avg) : null,
+      if: num(a.icu_intensity) != null ? round1(num(a.icu_intensity)! / 100) : null,
+      tss: Math.round(num(a.icu_training_load) ?? 0),
+      fc_media: num(a.average_heartrate) != null ? Math.round(num(a.average_heartrate)!) : null,
+      cadencia: num(a.average_cadence) != null ? Math.round(num(a.average_cadence)!) : null,
+      desacoplamiento_pct: num(a.decoupling) != null ? round1(num(a.decoupling)!) : null,
+    };
+  });
+
+  // Durabilidad: salida larga más reciente de 2 h o más, primera contra
+  // segunda mitad en potencia/FC, y potencia de la última hora.
+  let durabilidad: any = null;
+  const longRide = rides.find((a) => secs(a) >= 7200);
+  if (longRide) {
+    try {
+      const raw: any[] = await icu(env, `/activity/${encodeURIComponent(longRide.id)}/streams?types=time,watts,heartrate`);
+      const by: Record<string, any[]> = {};
+      for (const s of raw) by[s.type] = s.data ?? [];
+      const time = by.time ?? [];
+      const watts = by.watts ?? [];
+      const hr = by.heartrate ?? [];
+      const n = Math.min(time.length, watts.length, hr.length);
+      if (n > 600) {
+        const mid = Math.floor(n / 2);
+        const avg = (arr: any[], from: number, to: number) => {
+          const vals = arr.slice(from, to).filter((v) => typeof v === "number" && v > 0);
+          return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+        };
+        const p1 = avg(watts, 0, mid), p2 = avg(watts, mid, n);
+        const h1 = avg(hr, 0, mid), h2 = avg(hr, mid, n);
+        const lastHourStart = Math.max(0, n - 3600);
+        const pLast = avg(watts, lastHourStart, n);
+        const pFirst = avg(watts, 0, Math.min(3600, n));
+        durabilidad = {
+          fecha: String(longRide.start_date_local).slice(0, 10),
+          nombre: longRide.name ?? longRide.type,
+          minutos: Math.round(secs(longRide) / 60),
+          potencia_primera_mitad: p1 != null ? Math.round(p1) : null,
+          potencia_segunda_mitad: p2 != null ? Math.round(p2) : null,
+          desacoplamiento_pct: p1 && p2 && h1 && h2
+            ? round1(((p1 / h1 - p2 / h2) / (p1 / h1)) * 100) : null,
+          potencia_ultima_hora: pLast != null ? Math.round(pLast) : null,
+          potencia_primera_hora: pFirst != null ? Math.round(pFirst) : null,
+          nota: "Desacoplamiento menor del 5 % en una larga Z2 indica buena base aeróbica. Se calcula con los streams de potencia y FC de intervals.icu.",
+        };
+      }
+    } catch { /* durabilidad opcional */ }
+  }
+
+  return {
+    fecha: date,
+    semana: {
+      lunes: monday, domingo: sunday,
+      planificado_h: round1(plannedSecs / 3600),
+      planificado_hasta_hoy_h: round1(plannedPastSecs / 3600),
+      realizado_h: round1(doneSecs / 3600),
+      cumplimiento_pct: plannedPastSecs > 0 ? Math.round((doneSecs / plannedPastSecs) * 100) : null,
+      tss_semana: tss(weekRides),
+      dias: days,
+      nota: "El cumplimiento solo cuenta lo planificado hasta hoy; las sesiones futuras no son sesiones saltadas.",
+    },
+    intensidad,
+    recientes,
+    durabilidad,
+    fuente: { nombre: "intervals.icu", capturado_en: new Date().toISOString() },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Rutas
 // ---------------------------------------------------------------------------
@@ -575,6 +743,14 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
     return Response.json({ ok: true, date });
   }
 
+
+  if (request.method === "GET" && url.pathname === "/api/entreno") {
+    try {
+      return Response.json(await entreno(env));
+    } catch (e) {
+      return Response.json({ error: `No se pudo leer intervals.icu: ${(e as Error).message}` }, { status: 502 });
+    }
+  }
 
   if (request.method === "GET" && url.pathname === "/api/diario") {
     const date = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get("date") ?? "")
@@ -837,23 +1013,48 @@ function page(): string {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>The Wolf Race</title>
 <style>
-  :root{color-scheme:dark}
-  body{font-family:system-ui,sans-serif;background:#101418;color:#f2f5f7;margin:0;padding:1rem;max-width:34rem;margin-inline:auto}
-  h1{font-size:1.4rem;margin:.2rem 0 1rem}
-  .card{background:#1a2129;border:1px solid #2a333f;border-radius:14px;padding:1rem;margin-bottom:1rem}
-  .big{font-size:2.6rem;font-weight:700;line-height:1}
-  .muted{color:#9fb0bf;font-size:.85rem}
-  .warn{color:#ffb454}
-  .row{display:flex;justify-content:space-between;gap:1rem;padding:.35rem 0;border-bottom:1px solid #232c36}
+  :root{color-scheme:dark;--bg:#0b0f14;--card:#151c25;--card2:#1b242f;--line:#26313f;--text:#eef3f7;--muted:#93a5b5;--accent:#ffb454;--accent2:#4cc2ff;--good:#52d273;--bad:#ff6b6b}
+  *{box-sizing:border-box}
+  body{font-family:system-ui,-apple-system,sans-serif;background:radial-gradient(1200px 500px at 50% -10%,#1c2a3a,var(--bg));color:var(--text);margin:0;padding:1rem 1rem 6.5rem;max-width:42rem;margin-inline:auto}
+  header{display:flex;align-items:center;gap:.6rem;padding:.4rem 0 1rem}
+  header h1{font-size:1.35rem;margin:0;letter-spacing:.02em}
+  header .sub{color:var(--muted);font-size:.8rem}
+  .card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:18px;padding:1.1rem;margin-bottom:1rem;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+  .card .muted:first-child{text-transform:uppercase;letter-spacing:.08em;font-size:.72rem;font-weight:700}
+  .big{font-size:2.7rem;font-weight:800;line-height:1.05;margin:.3rem 0}
+  .muted{color:var(--muted);font-size:.85rem}
+  .warn{color:var(--accent)}
+  .row{display:flex;justify-content:space-between;gap:1rem;padding:.4rem 0;border-bottom:1px solid #202b37}
   .row:last-child{border-bottom:0}
-  input,select,textarea,button{width:100%;padding:.7rem;border-radius:10px;border:1px solid #2a333f;background:#12181f;color:#f2f5f7;margin:.3rem 0;box-sizing:border-box;font-size:1rem}
-  button{background:#ffb454;color:#101418;font-weight:700;border:0}
-  button.secondary{background:#232c36;color:#f2f5f7}
-  label{font-size:.85rem;color:#9fb0bf}
+  input,select,textarea,button{width:100%;padding:.75rem;border-radius:12px;border:1px solid var(--line);background:#0f151d;color:var(--text);margin:.3rem 0;font-size:1rem}
+  button{background:var(--accent);color:#14100a;font-weight:800;border:0;cursor:pointer}
+  button.secondary{background:#222e3b;color:var(--text)}
+  button:active{transform:scale(.99)}
+  label{font-size:.85rem;color:var(--muted)}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:.6rem}
-  a{color:#ffb454}
+  a{color:var(--accent)}
+  details{margin-top:.6rem}
+  summary{cursor:pointer;padding:.4rem 0}
+  .module{display:none;animation:fade .25s ease}
+  .module.active{display:block}
+  @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  .module h2{font-size:1.15rem;margin:.2rem 0 .8rem}
+  nav{position:fixed;left:0;right:0;bottom:0;background:rgba(13,18,25,.92);backdrop-filter:blur(12px);border-top:1px solid var(--line);display:flex;justify-content:space-around;padding:.45rem .3rem calc(.45rem + env(safe-area-inset-bottom));z-index:10}
+  nav button{width:auto;background:none;color:var(--muted);font-weight:700;font-size:.78rem;padding:.45rem .7rem;border-radius:999px;margin:0}
+  nav button.active{background:var(--accent);color:#14100a}
+  .chart{margin:.6rem 0}
+  .chart svg{width:100%;height:auto;display:block}
+  .legend{display:flex;gap:1rem;flex-wrap:wrap;font-size:.78rem;color:var(--muted)}
+  .legend i{display:inline-block;width:.65rem;height:.65rem;border-radius:3px;margin-right:.3rem}
+  .bar-row{display:grid;grid-template-columns:7.5rem 1fr 3.5rem;align-items:center;gap:.6rem;padding:.25rem 0;font-size:.85rem}
+  .bar-track{background:#0f151d;border-radius:999px;height:.65rem;overflow:hidden}
+  .bar-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent2),var(--accent))}
+  .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:.6rem;margin:.6rem 0}
+  .kpi{background:#0f151d;border:1px solid var(--line);border-radius:14px;padding:.7rem;text-align:center}
+  .kpi b{font-size:1.25rem;display:block}
+  .kpi span{color:var(--muted);font-size:.72rem;text-transform:uppercase;letter-spacing:.06em}
 </style></head><body>
-<h1>🐺 The Wolf Race</h1>
+<header><div style="font-size:1.8rem">🐺</div><div><h1>The Wolf Race</h1><div class="sub">Datos propios · sin caja negra</div></div></header>
 
 <div class="card" id="login">
   <p class="muted">Tu contraseña de siempre, la misma del MCP. Queda guardada solo como cookie de sesión en este dispositivo.</p>
@@ -863,35 +1064,18 @@ function page(): string {
 </div>
 
 <div id="app" hidden>
+  <section class="module active" id="mod-hoy"><h2>Hoy</h2>
   <div class="card">
     <div class="muted">Recuperación · <span id="recFecha"></span></div>
     <div class="big" id="recScore">–</div>
     <div id="recPartes"></div>
-    <p class="muted" id="recFormula"></p>
+    <div class="chart" id="chartRec"></div><p class="muted" id="recFormula"></p>
   </div>
 
   <div class="card">
     <div class="muted">Carga · <span id="cargaFecha"></span></div>
     <div id="carga"></div>
-    <p class="muted" id="cargaFormula"></p>
-  </div>
-
-  <div class="card">
-    <div class="muted">FTP único</div>
-    <div class="big" id="ftpValor">–</div>
-    <p id="ftpEstado"></p>
-    <div id="zonas"></div>
-    <label>Confirmar o cambiar el FTP (W)</label>
-    <input type="number" id="ftpInput" min="80" max="450" inputmode="numeric">
-    <label>De dónde sale</label>
-    <select id="ftpSource">
-      <option>Test de FTP</option>
-      <option>Confirmo el valor actual</option>
-      <option>Estimación de intervals.icu</option>
-      <option>Otra fuente</option>
-    </select>
-    <button id="ftpBtn">Guardar FTP</button>
-    <p class="muted" id="ftpMsg"></p>
+    <div class="chart" id="chartCarga"></div><p class="muted" id="cargaFormula"></p>
   </div>
 
   <div class="card">
@@ -906,11 +1090,37 @@ function page(): string {
   </div>
 
 
+
+  </section>
+  <section class="module" id="mod-entreno"><h2>Entreno</h2>
+  <div class="card">
+    <div class="muted">Semana · planificado contra realizado</div>
+    <div class="kpis" id="entrenoKpis"></div>
+    <div class="chart" id="chartSemana"></div>
+    <div id="entrenoDias"></div>
+    <p class="muted" id="entrenoNota"></p>
+  </div>
+  <div class="card">
+    <div class="muted">Intensidad 7 días</div>
+    <div class="chart" id="chartIntensidad"></div>
+    <div id="intensidadTexto"></div>
+  </div>
+  <div class="card">
+    <div class="muted">Durabilidad · última larga</div>
+    <div id="durabilidad"></div>
+  </div>
+  <div class="card">
+    <div class="muted">Salidas recientes</div>
+    <div class="chart" id="chartTss"></div>
+    <div id="recientes"></div>
+  </div>
+  </section>
+  <section class="module" id="mod-comida"><h2>Comida</h2>
   <div class="card">
     <div class="muted">Comida de hoy</div>
     <div class="big" id="kcalHoy">–</div>
     <div id="macros"></div>
-    <p class="muted" id="objetivoFormula"></p>
+    <div class="chart" id="chartMacros"></div><div class="chart" id="chartComida"></div><p class="muted" id="objetivoFormula"></p>
     <div id="comidas"></div>
     <label>Alimento del catálogo</label>
     <select id="foodSelect"></select>
@@ -967,10 +1177,12 @@ function page(): string {
   </div>
 
 
+  </section>
+  <section class="module" id="mod-gimnasio"><h2>Gimnasio</h2>
   <div class="card">
     <div class="muted">Gimnasio</div>
     <p class="warn" id="gymInterferencia"></p>
-    <div id="gymSemana"></div>
+    <div id="gymSemana"></div><div class="chart" id="chartGym"></div>
     <label>Rutina</label>
     <select id="routineSelect"></select>
     <button id="gymStart">Empezar sesión</button>
@@ -996,11 +1208,39 @@ function page(): string {
     <p class="muted" id="gymMsg"></p>
   </div>
 
+  </section>
+  <section class="module" id="mod-datos"><h2>Datos</h2>
+  <div class="card">
+    <div class="muted">FTP único</div>
+    <div class="big" id="ftpValor">–</div>
+    <p id="ftpEstado"></p>
+    <div id="zonas"></div>
+    <label>Confirmar o cambiar el FTP (W)</label>
+    <input type="number" id="ftpInput" min="80" max="450" inputmode="numeric">
+    <label>De dónde sale</label>
+    <select id="ftpSource">
+      <option>Test de FTP</option>
+      <option>Confirmo el valor actual</option>
+      <option>Estimación de intervals.icu</option>
+      <option>Otra fuente</option>
+    </select>
+    <button id="ftpBtn">Guardar FTP</button>
+    <p class="muted" id="ftpMsg"></p>
+  </div>
+
   <div class="card">
     <div class="muted">Fuentes</div>
     <div id="fuentes"></div>
     <p><a href="/api/export">Descargar copia de tus datos (JSON)</a> · <a href="/notificaciones">Notificaciones</a></p>
   </div>
+  </section>
+  <nav id="mainNav">
+    <button data-mod="hoy" class="active">Hoy</button>
+    <button data-mod="entreno">Entreno</button>
+    <button data-mod="comida">Comida</button>
+    <button data-mod="gimnasio">Gimnasio</button>
+    <button data-mod="datos">Datos</button>
+  </nav>
 </div>
 
 <script>
@@ -1060,6 +1300,19 @@ async function cargar(){
 
   cargarDiario();
   cargarGimnasio();
+  cargarEntreno();
+  if (d.series) {
+    lineChart($("chartCarga"), [
+      { name: "Fitness CTL", color: "#52d273", values: d.series.map(function(s){ return s.ctl; }) },
+      { name: "Fatiga ATL", color: "#ff6b6b", values: d.series.map(function(s){ return s.atl; }) },
+      { name: "Forma TSB", color: "#4cc2ff", values: d.series.map(function(s){ return s.tsb; }) },
+    ], "Carga 6 semanas");
+    lineChart($("chartRec"), [
+      { name: "VFC ms", color: "#4cc2ff", values: d.series.map(function(s){ return s.hrv; }) },
+      { name: "Pulso reposo", color: "#ffb454", values: d.series.map(function(s){ return s.rhr; }) },
+      { name: "Sueño h", color: "#c77dff", values: d.series.map(function(s){ return s.sueno_h; }) },
+    ], "Recuperación 6 semanas");
+  }
   $("fuentes").innerHTML = d.fuentes.map(function(s){
     var extra = s.capturado_en ? "capturado " + new Date(s.capturado_en).toLocaleString("es-ES") +
       " · último dato " + s.ultimo_dato + " · " + s.dias + " días" :
@@ -1083,6 +1336,16 @@ async function cargarDiario(){
   $("objetivoFormula").textContent = d.objetivo.formula +
     " Hoy: base " + d.objetivo.base_descanso_kcal + " + entreno " + d.objetivo.gasto_entreno_kcal +
     " kcal (" + d.objetivo.actividades + " actividades), peso usado " + d.objetivo.peso_usado_kg + " kg.";
+  donut($("chartMacros"), [
+    { name: "Hidratos", value: d.totales.carbs_g * 4, color: "#ffb454" },
+    { name: "Proteína", value: d.totales.protein_g * 4, color: "#52d273" },
+    { name: "Grasa", value: d.totales.fat_g * 9, color: "#4cc2ff" },
+  ], d.totales.kcal);
+  if (d.tendencia) {
+    barChart($("chartComida"), d.tendencia.map(function(x){
+      return { label: x.fecha.slice(8), value: x.kcal, color: x.kcal >= d.objetivo.kcal * 0.9 ? "#52d273" : "#ffb454" };
+    }), "Kcal últimos 14 días");
+  }
   $("objBase").value = d.objetivo.base_descanso_kcal;
   $("objFat").value = d.objetivo.fat_g;
   $("objWater").value = d.agua.objetivo_ml;
@@ -1198,6 +1461,7 @@ async function cargarGimnasio(){
   var previo = sel.value;
   sel.innerHTML = d.rutinas.map(function(r){ return '<option value="' + r.id + '">' + r.name + "</option>"; }).join("");
   if (previo) sel.value = previo;
+  muscleBars($("chartGym"), d.semana.volumen_por_musculo);
   $("gymRecords").innerHTML = d.records.length
     ? d.records.map(function(r){ return fila(r.ejercicio, r.rm_estimado + " kg · " + r.peso + "×" + r.reps + " · " + r.fecha); }).join("")
     : '<p class="muted">Aún sin récords: se calculan con tus series.</p>';
@@ -1284,6 +1548,154 @@ $("exAdd").onclick = async function(){
   $("gymMsg").textContent = r.ok ? "Ejercicio guardado." : (r.data.error || "No se pudo guardar.");
   if (r.ok) cargarGimnasio();
 };
+
+
+// --- Módulos ---
+function showModule(name){
+  document.querySelectorAll(".module").forEach(function(s){ s.classList.toggle("active", s.id === "mod-" + name); });
+  document.querySelectorAll("#mainNav button").forEach(function(b){ b.classList.toggle("active", b.getAttribute("data-mod") === name); });
+  try { localStorage.setItem("wolf-modulo", name); } catch(e) {}
+  window.scrollTo(0, 0);
+}
+document.querySelectorAll("#mainNav button").forEach(function(b){
+  b.onclick = function(){ showModule(b.getAttribute("data-mod")); };
+});
+try { var savedMod = localStorage.getItem("wolf-modulo"); if (savedMod) showModule(savedMod); } catch(e) {}
+
+// --- Gráficos SVG sin librerías ---
+function lineChart(el, series, titulo){
+  var W = 640, H = 220, pad = 34;
+  var all = [];
+  series.forEach(function(s){ s.values.forEach(function(v){ if (v != null) all.push(v); }); });
+  if (!all.length) { el.innerHTML = ""; return; }
+  var min = Math.min.apply(null, all), max = Math.max.apply(null, all);
+  if (min === max) { min -= 1; max += 1; }
+  var span = max - min; min -= span * 0.1; max += span * 0.1;
+  var n = Math.max.apply(null, series.map(function(s){ return s.values.length; }));
+  var x = function(i){ return pad + (W - pad * 2) * (n <= 1 ? 0 : i / (n - 1)); };
+  var y = function(v){ return H - 26 - (H - 52) * ((v - min) / (max - min)); };
+  var svg = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + titulo + '">';
+  [0, 0.5, 1].forEach(function(f){
+    var v = min + (max - min) * f;
+    svg += '<line x1="' + pad + '" x2="' + (W - pad) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="#26313f" stroke-width="1"/>' +
+      '<text x="2" y="' + (y(v) + 4) + '" fill="#93a5b5" font-size="15">' + Math.round(v) + "</text>";
+  });
+  series.forEach(function(s){
+    var pts = s.values.map(function(v, i){ return v == null ? null : x(i).toFixed(1) + "," + y(v).toFixed(1); }).filter(Boolean);
+    if (pts.length > 1) svg += '<polyline fill="none" stroke="' + s.color + '" stroke-width="3" stroke-linejoin="round" points="' + pts.join(" ") + '"/>';
+    var last = s.values.filter(function(v){ return v != null; }).pop();
+    if (last != null) svg += '<circle cx="' + x(s.values.lastIndexOf(last)) + '" cy="' + y(last) + '" r="5" fill="' + s.color + '"/>';
+  });
+  svg += "</svg>";
+  svg += '<div class="legend">' + series.map(function(s){
+    return '<span><i style="background:' + s.color + '"></i>' + s.name + "</span>";
+  }).join("") + "</div>";
+  el.innerHTML = svg;
+}
+
+function barChart(el, items, titulo, color){
+  var W = 640, H = 220, pad = 30;
+  var max = Math.max.apply(null, items.map(function(i){ return i.value; }).concat([1]));
+  var bw = (W - pad * 2) / Math.max(items.length, 1);
+  var svg = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + titulo + '">';
+  items.forEach(function(it, i){
+    var h = (H - 60) * (it.value / max);
+    var bx = pad + i * bw + bw * 0.18, by = H - 34 - h;
+    svg += '<rect x="' + bx + '" y="' + by + '" width="' + bw * 0.64 + '" height="' + h + '" rx="6" fill="' + (it.color || color || "#ffb454") + '"/>' +
+      '<text x="' + (bx + bw * 0.32) + '" y="' + (by - 6) + '" fill="#eef3f7" font-size="15" text-anchor="middle">' + it.value + "</text>" +
+      '<text x="' + (bx + bw * 0.32) + '" y="' + (H - 10) + '" fill="#93a5b5" font-size="14" text-anchor="middle">' + it.label + "</text>";
+  });
+  svg += "</svg>";
+  el.innerHTML = svg;
+}
+
+function donut(el, parts, centro){
+  var total = parts.reduce(function(a, p){ return a + p.value; }, 0);
+  if (!total) { el.innerHTML = ""; return; }
+  var R = 80, C = 2 * Math.PI * R, offset = 0;
+  var svg = '<svg viewBox="0 0 220 220" style="max-width:220px;margin:auto" role="img">';
+  parts.forEach(function(p){
+    var len = C * (p.value / total);
+    svg += '<circle cx="110" cy="110" r="' + R + '" fill="none" stroke="' + p.color + '" stroke-width="30" ' +
+      'stroke-dasharray="' + len + " " + (C - len) + '" stroke-dashoffset="' + (-offset) + '" transform="rotate(-90 110 110)"/>';
+    offset += len;
+  });
+  svg += '<text x="110" y="106" fill="#eef3f7" font-size="24" font-weight="800" text-anchor="middle">' + centro + "</text>" +
+    '<text x="110" y="130" fill="#93a5b5" font-size="14" text-anchor="middle">kcal</text></svg>';
+  svg += '<div class="legend" style="justify-content:center">' + parts.map(function(p){
+    return '<span><i style="background:' + p.color + '"></i>' + p.name + " " + Math.round(p.value / total * 100) + "%</span>";
+  }).join("") + "</div>";
+  el.innerHTML = svg;
+}
+
+function muscleBars(el, items){
+  if (!items.length) { el.innerHTML = ""; return; }
+  var max = Math.max.apply(null, items.map(function(i){ return i.series; }));
+  el.innerHTML = items.map(function(m){
+    return '<div class="bar-row"><span>' + m.muscle + '</span><div class="bar-track"><div class="bar-fill" style="width:' +
+      Math.round(m.series / max * 100) + '%"></div></div><strong>' + m.series + " series</strong></div>";
+  }).join("");
+}
+
+// --- Entreno ---
+async function cargarEntreno(){
+  var res = await fetch("/api/entreno");
+  if (!res.ok) return;
+  var d = await res.json();
+  var s = d.semana;
+  $("entrenoKpis").innerHTML =
+    '<div class="kpi"><b>' + s.realizado_h + ' h</b><span>Realizado</span></div>' +
+    '<div class="kpi"><b>' + s.planificado_h + ' h</b><span>Plan semana</span></div>' +
+    '<div class="kpi"><b>' + (s.cumplimiento_pct == null ? "–" : s.cumplimiento_pct + "%") + '</b><span>Cumplimiento</span></div>' +
+    '<div class="kpi"><b>' + s.tss_semana + '</b><span>TSS semana</span></div>' +
+    '<div class="kpi"><b>' + (d.intensidad ? d.intensidad.z1_z2_pct + "%" : "–") + '</b><span>Z1-Z2 7 días</span></div>' +
+    '<div class="kpi"><b>' + (d.durabilidad && d.durabilidad.desacoplamiento_pct != null ? d.durabilidad.desacoplamiento_pct + "%" : "–") + '</b><span>Desacoplamiento</span></div>';
+  var diasSemana = ["L", "M", "X", "J", "V", "S", "D"];
+  barChart($("chartSemana"), s.dias.map(function(dia, i){
+    var plan = dia.planificado.reduce(function(a, e){ return a + e.minutos; }, 0);
+    var hecho = dia.realizado.reduce(function(a, e){ return a + e.minutos; }, 0);
+    return { label: diasSemana[i], value: hecho, color: dia.futuro ? "#26313f" : (hecho >= plan && plan > 0 ? "#52d273" : "#ffb454") };
+  }), "Minutos realizados por día");
+  $("entrenoDias").innerHTML = s.dias.map(function(dia){
+    var plan = dia.planificado.map(function(e){ return e.nombre + " " + e.minutos + " min"; }).join(", ") || "Descanso";
+    var hecho = dia.realizado.map(function(e){ return e.nombre + " " + e.minutos + " min · TSS " + e.tss; }).join(", ");
+    return fila(dia.fecha.slice(8) + "/" + dia.fecha.slice(5, 7) + (dia.futuro ? " · futuro" : ""), hecho || (dia.futuro ? plan : "—")) +
+      '<div class="muted">Plan: ' + plan + "</div>";
+  }).join("");
+  $("entrenoNota").textContent = s.nota + " Fuente: " + d.fuente.nombre + ", " + new Date(d.fuente.capturado_en).toLocaleString("es-ES") + ".";
+
+  if (d.intensidad) {
+    donut($("chartIntensidad"), d.intensidad.zonas_pct.map(function(pct, i){
+      return { name: "Z" + (i + 1), value: pct, color: ["#4cc2ff", "#52d273", "#ffd166", "#ffb454", "#ff6b6b", "#c77dff"][i] || "#93a5b5" };
+    }), d.intensidad.z1_z2_pct + "%");
+    $("intensidadTexto").innerHTML = fila("Z1-Z2", d.intensidad.z1_z2_pct + "% · objetivo " + d.intensidad.objetivo_z1_z2_pct + "%") +
+      '<p class="muted">' + d.intensidad.nota + "</p>";
+  } else {
+    $("intensidadTexto").innerHTML = '<p class="muted">Sin tiempos en zona en los últimos 7 días.</p>';
+  }
+
+  var du = d.durabilidad;
+  $("durabilidad").innerHTML = du
+    ? fila(du.nombre + " · " + du.fecha, du.minutos + " min") +
+      fila("Potencia 1ª → 2ª mitad", du.potencia_primera_mitad + " → " + du.potencia_segunda_mitad + " W") +
+      fila("Primera → última hora", du.potencia_primera_hora + " → " + du.potencia_ultima_hora + " W") +
+      fila("Desacoplamiento", du.desacoplamiento_pct == null ? "–" : du.desacoplamiento_pct + "%") +
+      '<p class="muted">' + du.nota + "</p>"
+    : '<p class="muted">Sin salidas de 2 h o más en las últimas 6 semanas.</p>';
+
+  barChart($("chartTss"), d.recientes.slice(0, 8).reverse().map(function(a){
+    return { label: a.fecha.slice(8) + "/" + a.fecha.slice(5, 7), value: a.tss, color: "#4cc2ff" };
+  }), "TSS por salida");
+  $("recientes").innerHTML = d.recientes.map(function(a){
+    return fila(a.fecha.slice(8) + "/" + a.fecha.slice(5, 7) + " · " + a.nombre, a.tss + " TSS") +
+      '<div class="muted">' + a.minutos + " min" + (a.km ? " · " + a.km + " km" : "") +
+      (a.desnivel_m ? " · " + a.desnivel_m + " m+" : "") +
+      (a.np ? " · NP " + a.np + " W" : "") + (a.potencia_media ? " · media " + a.potencia_media + " W" : "") +
+      (a.if ? " · IF " + a.if : "") + (a.fc_media ? " · FC " + a.fc_media : "") +
+      (a.cadencia ? " · " + a.cadencia + " rpm" : "") +
+      (a.desacoplamiento_pct != null ? " · desac. " + a.desacoplamiento_pct + "%" : "") + "</div>";
+  }).join("");
+}
 
 $("loginBtn").onclick = async function(){
   var res = await fetch("/api/login", { method:"POST", headers:{"content-type":"application/json"},
