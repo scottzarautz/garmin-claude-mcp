@@ -1040,7 +1040,7 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
     try {
       const id = decodeURIComponent(url.pathname.split("/").pop() ?? "");
       const [raw, ftpW] = await Promise.all([
-        icu(env, `/activity/${encodeURIComponent(id)}/streams?types=time,distance,watts,heartrate,cadence,altitude,velocity_smooth,latlng,gear`) as Promise<any[]>,
+        icu(env, `/activity/${encodeURIComponent(id)}/streams?types=time,distance,watts,heartrate,cadence,altitude,velocity_smooth,latlng`) as Promise<any[]>,
         env.DB!.prepare("SELECT value FROM settings WHERE key = ?").bind("ftp_w").first().then((r: any) => Number(r?.value) || 201).catch(() => 201),
       ]);
       const by: Record<string, any[]> = {};
