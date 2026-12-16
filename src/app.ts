@@ -35,7 +35,7 @@ const APP_PATHS = new Set([
 ]);
 
 export function isAppRoute(pathname: string) {
-  return APP_PATHS.has(pathname) || pathname.startsWith("/api/comida/") || pathname.startsWith("/api/alimentos/") || pathname.startsWith("/api/gimnasio/serie/");
+  return APP_PATHS.has(pathname) || pathname.startsWith("/api/comida/") || pathname.startsWith("/api/alimentos/") || pathname.startsWith("/api/gimnasio/serie/") || pathname.startsWith("/api/entreno/actividad/") || pathname === "/api/coach/historial" || pathname === "/api/logout";
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
