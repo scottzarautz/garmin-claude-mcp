@@ -160,6 +160,15 @@ rest timers, weekly hard-set volume and 48 h fatigue by muscle group, estimated
 days. Mobility does not count as strength. Ideas borrowed from GymMane,
 openGym and Ironvellum; code written from scratch because those are GPL/AGPL.
 
+Phase 4 adds training analysis and a module-based design. The app is split
+into Hoy, Entreno, Comida, Gimnasio and Datos modules with a bottom navigation
+bar instead of one long scroll, and charts are inline SVG with no libraries:
+CTL/ATL/TSB and recovery trends over six weeks, planned vs done minutes per
+day with compliance counted only up to today, seven-day intensity distribution,
+durability of the latest long ride (power/HR decoupling between halves and
+first vs last hour from intervals.icu streams), TSS per ride, macro donut,
+14-day kcal trend and muscle-group volume bars.
+
 ## Known issues and limits
 
 - **Claude's free plan allows one custom connector.** This uses that slot.
