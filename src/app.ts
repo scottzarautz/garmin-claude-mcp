@@ -1695,7 +1695,7 @@ function page(): string {
   .stacked{display:flex;height:.8rem;border-radius:999px;overflow:hidden;margin:.6rem 0}
   .stacked i{display:block;height:100%}
 </style></head><body>
-<header><div style="font-size:1.7rem;filter:grayscale(1) brightness(2.2)">🐺</div><div><h1>The Wolf Race</h1><div class="sub">Datos propios · sin caja negra</div></div><div class="spacer"></div><span class="pill" id="headerDays">W300</span><span class="pill"><span class="dot"></span>Conectado</span></header>
+<header><svg width="38" height="38" viewBox="0 0 100 100" aria-label="Lobo" role="img"><path fill="#f5f5f0" d="M18 8 L34 26 L50 18 L66 26 L82 8 L80 38 L88 52 L72 58 L64 82 L50 94 L36 82 L28 58 L12 52 L20 38 Z"/><path fill="#060707" d="M34 44 L44 48 L36 54 Z M66 44 L56 48 L64 54 Z M44 72 L56 72 L50 82 Z"/></svg><div><h1>The Wolf Race</h1><div class="sub">Datos propios · sin caja negra</div></div><div class="spacer"></div><span class="pill" id="headerDays">W300</span><span class="pill"><span class="dot"></span>Conectado</span></header>
 
 <div class="card" id="login">
   <p class="muted">Tu contraseña de siempre, la misma del MCP. Queda guardada solo como cookie de sesión en este dispositivo.</p>
@@ -2800,7 +2800,7 @@ try { var savedMod = localStorage.getItem("wolf-modulo"); if (savedMod) showModu
 
 // --- Gráficos SVG sin librerías ---
 function lineChart(el, series, titulo){
-  var W = 640, H = 190, pad = 14;
+  var W = 640, H = 210, pad = 14, padL = 52;
   var all = [];
   series.forEach(function(s){ s.values.forEach(function(v){ if (v != null) all.push(v); }); });
   if (!all.length) { el.innerHTML = '<p class="muted">Sin datos todavía.</p>'; return; }
@@ -2808,7 +2808,7 @@ function lineChart(el, series, titulo){
   if (max === min) { max += 1; min -= 1; }
   var gid = "g" + Math.random().toString(36).slice(2, 8);
   function punto(v, i, n){
-    var x = pad + (W - 2 * pad) * (n <= 1 ? 0 : i / (n - 1));
+    var x = padL + (W - padL - pad) * (n <= 1 ? 0 : i / (n - 1));
     var y = H - pad - (H - 2 * pad) * ((v - min) / (max - min));
     return [x, y];
   }
@@ -2837,9 +2837,11 @@ function lineChart(el, series, titulo){
     '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1">' +
     '<stop offset="0" stop-color="' + series[0].color + '" stop-opacity=".28"/>' +
     '<stop offset="1" stop-color="' + series[0].color + '" stop-opacity="0"/></linearGradient></defs>' +
-    [0.25, 0.5, 0.75].map(function(f){
+    [0, 0.25, 0.5, 0.75, 1].map(function(f){
       var y = pad + (H - 2 * pad) * f;
-      return '<line x1="' + pad + '" x2="' + (W - pad) + '" y1="' + y + '" y2="' + y + '" stroke="#232526" stroke-width="1"/>';
+      var val = max - (max - min) * f;
+      return '<line x1="' + padL + '" x2="' + (W - pad) + '" y1="' + y + '" y2="' + y + '" stroke="' + (f === 1 ? "#3a3d3f" : "#202223") + '" stroke-width="1"/>' +
+        '<text x="' + (padL - 8) + '" y="' + (y + 4) + '" text-anchor="end" font-size="13" fill="#8b8e89">' + (Math.abs(val) >= 100 ? Math.round(val) : val.toFixed(0)) + '</text>';
     }).join("") + paths + "</svg>" +
     '<div class="legend"><span>min ' + Math.round(min * 10) / 10 + " · max " + Math.round(max * 10) / 10 + "</span>" + series.map(function(s){
       var vals = s.values.filter(function(v){ return v != null; });
