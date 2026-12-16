@@ -796,18 +796,38 @@ async function coachContext(env: AppEnv): Promise<string> {
 
 async function coachReply(env: AppEnv, message: string): Promise<{ respuesta: string; fuente: string }> {
   const context = await coachContext(env);
+  let historial: { role: string; content: string }[] = [];
+  try {
+    const rows = await env.DB!.prepare(
+      "SELECT role, content FROM coach_log ORDER BY id DESC LIMIT 10",
+    ).all();
+    historial = (rows.results as any[]).reverse().map((r) => ({ role: r.role, content: r.content }));
+  } catch { /* sin memoria todavía */ }
   if (env.AI) {
-    try {
-      const out = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
-        messages: [
-          { role: "system", content: `Eres el coach personal de ciclismo y fuerza de Gravel, que prepara la W300, una nocturna de gravel de unos 310 km. Responde en español, directo y concreto, en máximo 180 palabras. Usa solo los datos del contexto; si falta un dato, dilo. No inventes valores. Si recomiendas cambiar el entreno, di exactamente qué cambiar y por qué. Contexto de hoy:\n${context}` },
-          { role: "user", content: message },
-        ],
-        max_tokens: 500,
-      });
-      const text = String(out?.response ?? "").trim();
-      if (text) return { respuesta: text, fuente: "Coach IA con tus datos de hoy" };
-    } catch { /* cae al resumen determinista */ }
+    const modelos = ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.1-8b-instruct"];
+    for (const modelo of modelos) {
+      try {
+        const out = await env.AI.run(modelo, {
+          messages: [
+            { role: "system", content: `Eres el coach personal de ciclismo y fuerza de Gravel, que prepara la W300, una nocturna de gravel de unos 310 km. Responde en español, directo y concreto, en máximo 220 palabras, con una recomendación clara y el porqué con sus números. Usa solo los datos del contexto y la conversación; si falta un dato, dilo. No inventes valores. Si recomiendas cambiar el entreno, di exactamente qué cambiar. Contexto de hoy:\n${context}` },
+            ...historial,
+            { role: "user", content: message },
+          ],
+          max_tokens: 700,
+        });
+        const text = String(out?.response ?? "").trim();
+        if (text) {
+          try {
+            const now = new Date().toISOString();
+            await env.DB!.batch([
+              env.DB!.prepare("INSERT INTO coach_log (role, content, created_at) VALUES (?, ?, ?)").bind("user", message.slice(0, 2000), now),
+              env.DB!.prepare("INSERT INTO coach_log (role, content, created_at) VALUES (?, ?, ?)").bind("assistant", text.slice(0, 4000), now),
+            ]);
+          } catch { /* la respuesta vale aunque no se guarde */ }
+          return { respuesta: text, fuente: "Coach IA con tus datos de hoy y memoria de la conversación" };
+        }
+      } catch { /* prueba el siguiente modelo */ }
+    }
   }
   return {
     respuesta: `Con los datos de hoy:\n${context}\n\nEl modelo de IA no ha respondido; este es el resumen directo de tus datos. Pregúntame en el chat de Muse para una recomendación completa.`,
@@ -819,12 +839,22 @@ async function foodPhoto(env: AppEnv, imageBase64: string) {
   if (!env.AI) throw new Error("Workers AI no está enlazado");
   const binary = atob(imageBase64);
   const bytes = [...binary].map((c) => c.charCodeAt(0));
-  const out = await env.AI.run("@cf/llava-hf/llava-1.5-7b-hf", {
-    image: bytes,
-    prompt: "Identify the food in this photo and estimate the portion. Reply with ONLY a JSON object, no other text: {\"name\": \"nombre del plato en español\", \"grams\": numero, \"kcal\": numero, \"carbs_g\": numero, \"protein_g\": numero, \"fat_g\": numero}. Estimate total values for the whole visible portion.",
-    max_tokens: 300,
-  });
-  const text = String(out?.description ?? out?.response ?? "");
+  let text = "";
+  const prompt = "Identify the food in this photo and estimate the portion. Reply with ONLY a JSON object, no other text: {\"name\": \"nombre del plato en español\", \"grams\": numero, \"kcal\": numero, \"carbs_g\": numero, \"protein_g\": numero, \"fat_g\": numero}. Estimate total values for the whole visible portion.";
+  try {
+    const out = await env.AI.run("@cf/meta/llama-3.2-11b-vision-instruct", {
+      messages: [{ role: "user", content: [
+        { type: "text", text: prompt },
+        { type: "image_url", image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+      ] }],
+      max_tokens: 300,
+    });
+    text = String(out?.response ?? out?.description ?? "");
+  } catch { /* cae al modelo anterior */ }
+  if (!text.includes("{")) {
+    const out = await env.AI.run("@cf/llava-hf/llava-1.5-7b-hf", { image: bytes, prompt, max_tokens: 300 });
+    text = String(out?.description ?? out?.response ?? "");
+  }
   const match = text.match(/\{[\s\S]*\}/);
   if (!match) throw new Error("No se pudo interpretar la foto");
   const parsed = JSON.parse(match[0]);
@@ -895,7 +925,7 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
     const note = body?.note ? String(body.note).slice(0, 500) : null;
     const date = localDate(env);
     const now = new Date().toISOString();
-    await env.DB.batch([
+    await env.DB!.batch([
       env.DB.prepare("INSERT INTO ftp_history (ftp_w, effective_from, source, note, created_at) VALUES (?, ?, ?, ?, ?)")
         .bind(ftp, date, source, note, now),
       env.DB.prepare("INSERT INTO settings (key, value, source, updated_at) VALUES ('ftp_w', ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, source = excluded.source, updated_at = excluded.updated_at")
@@ -1252,7 +1282,7 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
       puntos: points, subido_en: new Date().toISOString(), fuente: "GPX subido por el usuario",
     };
     const now = new Date().toISOString();
-    await env.DB.batch([
+    await env.DB!.batch([
       env.DB.prepare(
         `INSERT INTO settings (key, value, source, updated_at) VALUES ('race_route_profile', ?, 'GPX subido por el usuario', ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, source = excluded.source, updated_at = excluded.updated_at`,
@@ -1270,6 +1300,17 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
     return Response.json({ ok: true });
   }
 
+
+  if (request.method === "GET" && url.pathname === "/api/coach/historial") {
+    try {
+      const rows = await env.DB!.prepare(
+        "SELECT role, content, created_at FROM coach_log ORDER BY id DESC LIMIT 30",
+      ).all();
+      return Response.json({ mensajes: (rows.results as any[]).reverse() });
+    } catch {
+      return Response.json({ mensajes: [] });
+    }
+  }
 
   if (request.method === "POST" && url.pathname === "/api/coach") {
     let body: any;
@@ -1560,61 +1601,80 @@ function page(): string {
     <div id="recientes"></div>
   </div>
   </div>
-<div class="panel active" id="panel-entreno-mapa">
+<div class="panel" id="panel-entreno-mapa">
   <div class="card">
     <div class="muted">Mapa muscular · series duras esta semana</div>
     <div class="bodymap">
       <figure>
 <svg viewBox="0 0 200 420" role="img" aria-label="Mapa muscular frontal">
-  <circle class="neutral" cx="100" cy="28" r="20"/>
-  <rect class="neutral" x="91" y="46" width="18" height="14" rx="4"/>
-  <ellipse class="muscle" data-muscle="Hombro" cx="57" cy="74" rx="21" ry="15"/>
-  <ellipse class="muscle" data-muscle="Hombro" cx="143" cy="74" rx="21" ry="15"/>
-  <path class="muscle" data-muscle="Pecho" d="M97 62 L76 64 Q66 82 72 98 Q86 106 97 100 Z"/>
-  <path class="muscle" data-muscle="Pecho" d="M103 62 L124 64 Q134 82 128 98 Q114 106 103 100 Z"/>
-  <polygon class="muscle" data-muscle="Bíceps" points="38,86 57,82 53,132 35,130"/>
-  <polygon class="muscle" data-muscle="Bíceps" points="162,86 143,82 147,132 165,130"/>
-  <polygon class="neutral" points="35,134 52,136 48,182 32,180"/>
-  <polygon class="neutral" points="165,134 148,136 152,182 168,180"/>
-  <circle class="neutral" cx="40" cy="190" r="9"/>
-  <circle class="neutral" cx="160" cy="190" r="9"/>
-  <rect class="muscle" data-muscle="Core" x="83" y="104" width="34" height="54" rx="9"/>
-  <polygon class="muscle" data-muscle="Core" points="80,104 66,112 70,156 82,158"/>
-  <polygon class="muscle" data-muscle="Core" points="120,104 134,112 130,156 118,158"/>
-  <polygon class="muscle" data-muscle="Glúteo medio" points="66,158 82,160 80,182 64,178"/>
-  <polygon class="muscle" data-muscle="Glúteo medio" points="134,158 118,160 120,182 136,178"/>
-  <polygon class="muscle" data-muscle="Cuádriceps" points="68,182 96,184 94,244 68,238"/>
-  <polygon class="muscle" data-muscle="Cuádriceps" points="132,182 104,184 106,244 132,238"/>
-  <circle class="neutral" cx="81" cy="252" r="10"/>
-  <circle class="neutral" cx="119" cy="252" r="10"/>
-  <polygon class="muscle" data-muscle="Gemelo" points="70,264 92,264 88,340 72,340"/>
-  <polygon class="muscle" data-muscle="Gemelo" points="130,264 108,264 112,340 128,340"/>
-  <ellipse class="neutral" cx="78" cy="356" rx="15" ry="8"/>
-  <ellipse class="neutral" cx="122" cy="356" rx="15" ry="8"/>
+  <circle class="neutral" cx="100" cy="26" r="19"/>
+  <path class="neutral" d="M90 42 h20 l3 16 h-26 Z"/>
+  <path class="muscle" data-muscle="Hombro" d="M76 58 Q52 52 40 70 Q34 86 46 94 Q62 98 72 86 Q78 70 76 58 Z"/>
+  <path class="muscle" data-muscle="Hombro" d="M124 58 Q148 52 160 70 Q166 86 154 94 Q138 98 128 86 Q122 70 124 58 Z"/>
+  <path class="muscle" data-muscle="Pecho" d="M98 60 L78 62 Q64 70 66 88 Q68 104 84 106 Q95 106 98 98 Z"/>
+  <path class="muscle" data-muscle="Pecho" d="M102 60 L122 62 Q136 70 134 88 Q132 104 116 106 Q105 106 102 98 Z"/>
+  <path class="muscle" data-muscle="Bíceps" d="M44 96 Q34 112 36 132 Q44 140 52 134 Q56 112 52 96 Q47 92 44 96 Z"/>
+  <path class="muscle" data-muscle="Bíceps" d="M156 96 Q166 112 164 132 Q156 140 148 134 Q144 112 148 96 Q153 92 156 96 Z"/>
+  <path class="neutral" d="M37 138 Q30 160 33 180 Q40 186 47 180 Q50 156 50 138 Z"/>
+  <path class="neutral" d="M163 138 Q170 160 167 180 Q160 186 153 180 Q150 156 150 138 Z"/>
+  <circle class="neutral" cx="40" cy="190" r="8"/>
+  <circle class="neutral" cx="160" cy="190" r="8"/>
+  <path class="muscle" data-muscle="Core" d="M82 108 h36 q4 26 2 52 h-40 q-2 -26 2 -52 Z"/>
+  <path class="muscle" data-muscle="Core" d="M80 108 Q66 114 64 134 Q66 154 78 162 L80 134 Z"/>
+  <path class="muscle" data-muscle="Core" d="M120 108 Q134 114 136 134 Q134 154 122 162 L120 134 Z"/>
+  <g stroke="#060707" stroke-width="2" opacity=".55">
+    <line x1="100" y1="110" x2="100" y2="158"/>
+    <line x1="83" y1="124" x2="117" y2="124"/>
+    <line x1="83" y1="140" x2="117" y2="140"/>
+  </g>
+  <path class="muscle" data-muscle="Glúteo medio" d="M64 162 Q76 156 84 164 L82 184 Q68 186 62 176 Z"/>
+  <path class="muscle" data-muscle="Glúteo medio" d="M136 162 Q124 156 116 164 L118 184 Q132 186 138 176 Z"/>
+  <path class="muscle" data-muscle="Cuádriceps" d="M64 186 Q80 178 96 186 Q98 220 92 246 Q78 252 68 242 Q60 214 64 186 Z"/>
+  <path class="muscle" data-muscle="Cuádriceps" d="M136 186 Q120 178 104 186 Q102 220 108 246 Q122 252 132 242 Q140 214 136 186 Z"/>
+  <g stroke="#060707" stroke-width="2" opacity=".4" fill="none">
+    <path d="M80 190 Q78 218 82 244"/>
+    <path d="M120 190 Q122 218 118 244"/>
+  </g>
+  <ellipse class="neutral" cx="81" cy="256" rx="10" ry="8"/>
+  <ellipse class="neutral" cx="119" cy="256" rx="10" ry="8"/>
+  <path class="muscle" data-muscle="Gemelo" d="M68 266 Q81 260 94 266 Q92 300 86 338 L74 338 Q66 302 68 266 Z"/>
+  <path class="muscle" data-muscle="Gemelo" d="M132 266 Q119 260 106 266 Q108 300 114 338 L126 338 Q134 302 132 266 Z"/>
+  <ellipse class="neutral" cx="78" cy="354" rx="15" ry="8"/>
+  <ellipse class="neutral" cx="122" cy="354" rx="15" ry="8"/>
 </svg><figcaption>Frente</figcaption></figure>
       <figure>
 <svg viewBox="0 0 200 420" role="img" aria-label="Mapa muscular posterior">
-  <circle class="neutral" cx="100" cy="28" r="20"/>
-  <rect class="neutral" x="91" y="46" width="18" height="14" rx="4"/>
-  <ellipse class="muscle" data-muscle="Hombro posterior" cx="57" cy="74" rx="21" ry="15"/>
-  <ellipse class="muscle" data-muscle="Hombro posterior" cx="143" cy="74" rx="21" ry="15"/>
-  <polygon class="muscle" data-muscle="Espalda" points="74,62 126,62 118,132 100,142 82,132"/>
-  <polygon class="muscle" data-muscle="Tríceps" points="38,86 57,82 53,132 35,130"/>
-  <polygon class="muscle" data-muscle="Tríceps" points="162,86 143,82 147,132 165,130"/>
-  <polygon class="neutral" points="35,134 52,136 48,182 32,180"/>
-  <polygon class="neutral" points="165,134 148,136 152,182 168,180"/>
-  <circle class="neutral" cx="40" cy="190" r="9"/>
-  <circle class="neutral" cx="160" cy="190" r="9"/>
-  <path class="muscle" data-muscle="Glúteo" d="M66 146 Q82 138 97 146 L96 182 Q78 190 66 176 Z"/>
-  <path class="muscle" data-muscle="Glúteo" d="M134 146 Q118 138 103 146 L104 182 Q122 190 134 176 Z"/>
-  <polygon class="muscle" data-muscle="Isquios" points="68,186 96,188 94,244 68,238"/>
-  <polygon class="muscle" data-muscle="Isquios" points="132,186 104,188 106,244 132,238"/>
-  <circle class="neutral" cx="81" cy="252" r="10"/>
-  <circle class="neutral" cx="119" cy="252" r="10"/>
-  <polygon class="muscle" data-muscle="Gemelo" points="68,262 94,262 90,318 84,342 72,342 70,300"/>
-  <polygon class="muscle" data-muscle="Gemelo" points="132,262 106,262 110,318 116,342 128,342 130,300"/>
-  <ellipse class="neutral" cx="78" cy="356" rx="15" ry="8"/>
-  <ellipse class="neutral" cx="122" cy="356" rx="15" ry="8"/>
+  <circle class="neutral" cx="100" cy="26" r="19"/>
+  <path class="neutral" d="M90 42 h20 l3 16 h-26 Z"/>
+  <path class="muscle" data-muscle="Hombro posterior" d="M76 58 Q52 52 40 70 Q34 86 46 94 Q62 98 72 86 Q78 70 76 58 Z"/>
+  <path class="muscle" data-muscle="Hombro posterior" d="M124 58 Q148 52 160 70 Q166 86 154 94 Q138 98 128 86 Q122 70 124 58 Z"/>
+  <path class="muscle" data-muscle="Espalda" d="M84 56 L116 56 L108 84 L100 96 L92 84 Z"/>
+  <path class="muscle" data-muscle="Espalda" d="M74 78 Q62 104 70 134 Q84 148 98 146 L98 100 Q86 82 74 78 Z"/>
+  <path class="muscle" data-muscle="Espalda" d="M126 78 Q138 104 130 134 Q116 148 102 146 L102 100 Q114 82 126 78 Z"/>
+  <path class="muscle" data-muscle="Tríceps" d="M44 96 Q34 112 36 132 Q44 140 52 134 Q56 112 52 96 Q47 92 44 96 Z"/>
+  <path class="muscle" data-muscle="Tríceps" d="M156 96 Q166 112 164 132 Q156 140 148 134 Q144 112 148 96 Q153 92 156 96 Z"/>
+  <path class="neutral" d="M37 138 Q30 160 33 180 Q40 186 47 180 Q50 156 50 138 Z"/>
+  <path class="neutral" d="M163 138 Q170 160 167 180 Q160 186 153 180 Q150 156 150 138 Z"/>
+  <circle class="neutral" cx="40" cy="190" r="8"/>
+  <circle class="neutral" cx="160" cy="190" r="8"/>
+  <path class="muscle" data-muscle="Glúteo" d="M64 150 Q82 142 98 150 Q100 176 90 188 Q72 190 64 172 Z"/>
+  <path class="muscle" data-muscle="Glúteo" d="M136 150 Q118 142 102 150 Q100 176 110 188 Q128 190 136 172 Z"/>
+  <path class="muscle" data-muscle="Isquios" d="M64 192 Q80 186 96 192 Q96 224 90 246 Q76 250 68 240 Q60 216 64 192 Z"/>
+  <path class="muscle" data-muscle="Isquios" d="M136 192 Q120 186 104 192 Q104 224 110 246 Q124 250 132 240 Q140 216 136 192 Z"/>
+  <g stroke="#060707" stroke-width="2" opacity=".4" fill="none">
+    <path d="M80 196 Q80 222 82 244"/>
+    <path d="M120 196 Q120 222 118 244"/>
+  </g>
+  <ellipse class="neutral" cx="81" cy="256" rx="10" ry="8"/>
+  <ellipse class="neutral" cx="119" cy="256" rx="10" ry="8"/>
+  <path class="muscle" data-muscle="Gemelo" d="M66 266 Q81 258 96 266 Q94 296 87 338 L73 338 Q64 300 66 266 Z"/>
+  <path class="muscle" data-muscle="Gemelo" d="M134 266 Q119 258 104 266 Q106 296 113 338 L127 338 Q136 300 134 266 Z"/>
+  <g stroke="#060707" stroke-width="2" opacity=".45" fill="none">
+    <path d="M81 264 L81 330"/>
+    <path d="M119 264 L119 330"/>
+  </g>
+  <ellipse class="neutral" cx="78" cy="354" rx="15" ry="8"/>
+  <ellipse class="neutral" cx="122" cy="354" rx="15" ry="8"/>
 </svg><figcaption>Espalda</figcaption></figure>
     </div>
     <div class="heat-legend"><span>Sin trabajo</span><div class="grad"></div><span>Mucho volumen</span></div>
@@ -2776,6 +2836,13 @@ async function preguntarCoach(texto){
   $("coachSource").textContent = r.ok ? r.data.fuente : "";
   thinking.scrollIntoView({ behavior: "smooth", block: "end" });
 }
+fetch("/api/coach/historial").then(function(r){ return r.json(); }).then(function(d){
+  if (d.mensajes && d.mensajes.length) {
+    $("coachChat").innerHTML = d.mensajes.map(function(m){
+      return '<div class="msg ' + (m.role === "user" ? "me" : "coach") + '">' + m.content.replace(/</g, "&lt;") + "</div>";
+    }).join("");
+  }
+}).catch(function(){});
 $("coachSend").onclick = function(){
   var v = $("coachInput").value;
   $("coachInput").value = "";
