@@ -150,6 +150,16 @@ real training burn already recorded in intervals.icu, with protein fixed per
 kg, fixed fat and the rest as carbohydrate; the formula is shown in the app.
 The 20:00 and Sunday push notices now include the day's diary summary.
 
+Phase 3 adds the gym: routines A (legs and core), B (upper body and core)
+and a no-equipment maintenance routine over a 31-exercise catalogue, set-by-set
+logging with weight, reps, RIR and set type (warm-up, normal, drop, failure),
+a backup exercise per slot, last-session preload with a progression suggestion
+(+5 kg legs / +2.5 kg upper body when the rep range is completed with margin),
+rest timers, weekly hard-set volume and 48 h fatigue by muscle group, estimated
+1RM records (Epley), and a warning when a long ride is planned in the next two
+days. Mobility does not count as strength. Ideas borrowed from GymMane,
+openGym and Ironvellum; code written from scratch because those are GPL/AGPL.
+
 ## Known issues and limits
 
 - **Claude's free plan allows one custom connector.** This uses that slot.

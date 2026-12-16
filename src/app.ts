@@ -30,10 +30,11 @@ const INTERVALS_BASE = "https://intervals.icu/api/v1";
 const APP_PATHS = new Set([
   "/app", "/api/login", "/api/estado", "/api/ftp", "/api/subjetivo", "/api/export",
   "/api/diario", "/api/comida", "/api/alimentos", "/api/agua", "/api/habito", "/api/objetivos",
+  "/api/gimnasio", "/api/gimnasio/sesion", "/api/gimnasio/serie", "/api/gimnasio/finalizar", "/api/gimnasio/ejercicio",
 ]);
 
 export function isAppRoute(pathname: string) {
-  return APP_PATHS.has(pathname) || pathname.startsWith("/api/comida/") || pathname.startsWith("/api/alimentos/");
+  return APP_PATHS.has(pathname) || pathname.startsWith("/api/comida/") || pathname.startsWith("/api/alimentos/") || pathname.startsWith("/api/gimnasio/serie/");
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -351,6 +352,139 @@ export async function diarySummary(env: AppEnv): Promise<string | null> {
   return `Diario de hoy: ${d.totales.kcal}/${d.objetivo.kcal} kcal, proteína ${Math.round(d.totales.protein_g)}/${d.objetivo.protein_g} g, agua ${(d.agua.ml / 1000).toFixed(1)}/${(d.agua.objetivo_ml / 1000).toFixed(1)} l, hábitos ${done}/${d.habitos.length}.`;
 }
 
+
+// ---------------------------------------------------------------------------
+// Gimnasio (fase 3)
+// ---------------------------------------------------------------------------
+
+const epley = (weight: number, reps: number) => round1(weight * (1 + reps / 30));
+
+async function gimnasio(env: AppEnv) {
+  const db = env.DB!;
+  const date = localDate(env);
+  const [routines, routineEx, exercises, active, history] = await Promise.all([
+    db.prepare("SELECT * FROM routines WHERE active = 1 ORDER BY id").all(),
+    db.prepare(
+      `SELECT re.*, e.name AS exercise_name, e.muscle, b.name AS backup_name
+       FROM routine_exercises re
+       JOIN exercises e ON e.id = re.exercise_id
+       LEFT JOIN exercises b ON b.id = re.backup_exercise_id
+       ORDER BY re.routine_id, re.sort`,
+    ).all(),
+    db.prepare("SELECT * FROM exercises WHERE active = 1 ORDER BY muscle, name").all(),
+    db.prepare("SELECT * FROM gym_sessions WHERE finished_at IS NULL ORDER BY id DESC LIMIT 1").first() as Promise<any>,
+    db.prepare(
+      `SELECT s.id AS session_id, s.date, gs.exercise_id, gs.kind, gs.weight_kg, gs.reps, gs.rir, gs.seconds
+       FROM gym_sets gs JOIN gym_sessions s ON s.id = gs.session_id
+       WHERE s.finished_at IS NOT NULL AND s.date >= ?
+       ORDER BY s.date DESC, gs.id`,
+    ).bind(addDays(date, -90)).all(),
+  ]);
+
+  const hist = history.results as any[];
+  const hard = hist.filter((s) => s.kind !== "calentamiento" && num(s.reps) != null && num(s.reps)! > 0);
+  const muscleOf = Object.fromEntries((exercises.results as any[]).map((e) => [e.id, e.muscle]));
+  const nameOf = Object.fromEntries((exercises.results as any[]).map((e) => [e.id, e.name]));
+
+  // Última sesión por ejercicio, para precargar y sugerir progresión.
+  const lastByExercise: Record<number, { date: string; sets: any[] }> = {};
+  for (const s of hard) {
+    const cur = lastByExercise[s.exercise_id];
+    if (!cur) lastByExercise[s.exercise_id] = { date: s.date, sets: [s] };
+    else if (cur.date === s.date) cur.sets.push(s);
+  }
+
+  const suggestion = (re: any) => {
+    const last = lastByExercise[re.exercise_id];
+    if (!last) return { texto: "Sin registro previo: empieza conservador, RIR 3.", peso_sugerido: null };
+    const weights = last.sets.map((s) => num(s.weight_kg)).filter((v): v is number => v != null);
+    const topWeight = weights.length ? Math.max(...weights) : null;
+    const allTop = last.sets.every((s) => num(s.reps)! >= re.reps_max && (num(s.rir) ?? 0) >= re.target_rir);
+    const anyLow = last.sets.some((s) => num(s.reps)! < re.reps_min);
+    const legMuscle = /cuádriceps|isquios|glúteo|gemelo/i.test(re.muscle);
+    if (allTop && topWeight != null) {
+      const inc = legMuscle ? 5 : 2.5;
+      return { texto: `La última vez completaste el rango con margen: sube ${inc} kg.`, peso_sugerido: topWeight + inc };
+    }
+    if (anyLow && topWeight != null) {
+      return { texto: "La última vez no llegaste al mínimo de repeticiones: repite peso y busca técnica.", peso_sugerido: topWeight };
+    }
+    return { texto: "Repite peso y suma repeticiones dentro del rango.", peso_sugerido: topWeight };
+  };
+
+  // Volumen semanal y fatiga reciente por músculo: series duras, sin calentamiento.
+  const week = hard.filter((s) => s.date >= addDays(date, -6));
+  const recent = hard.filter((s) => s.date >= addDays(date, -2));
+  const countByMuscle = (rows: any[]) => {
+    const out: Record<string, number> = {};
+    for (const s of rows) out[muscleOf[s.exercise_id] ?? "?"] = (out[muscleOf[s.exercise_id] ?? "?"] ?? 0) + 1;
+    return Object.entries(out).map(([muscle, series]) => ({ muscle, series })).sort((a, b) => b.series - a.series);
+  };
+
+  // Récords: mejor 1RM estimado (Epley, series de 12 repeticiones o menos).
+  const prMap: Record<number, any> = {};
+  for (const s of hard) {
+    const w = num(s.weight_kg);
+    const r = num(s.reps);
+    if (w == null || r == null || r > 12 || w <= 0) continue;
+    const est = epley(w, r);
+    if (!prMap[s.exercise_id] || est > prMap[s.exercise_id].rm_estimado) {
+      prMap[s.exercise_id] = { ejercicio: nameOf[s.exercise_id], rm_estimado: est, peso: w, reps: r, fecha: s.date };
+    }
+  }
+
+  let activeSets: any[] = [];
+  if (active) {
+    activeSets = (await db.prepare(
+      `SELECT gs.*, e.name AS exercise_name FROM gym_sets gs
+       JOIN exercises e ON e.id = gs.exercise_id WHERE gs.session_id = ? ORDER BY gs.id`,
+    ).bind(active.id).all()).results as any[];
+  }
+
+  // Aviso de interferencia: pierna dura antes de una salida larga.
+  let interferencia: string | null = null;
+  try {
+    const tomorrow = addDays(date, 1);
+    const events: any[] = await icu(env, `/athlete/${env.INTERVALS_ATHLETE_ID}/events?oldest=${tomorrow}&newest=${addDays(date, 2)}`);
+    const longRide = events.find((e) =>
+      e.category === "WORKOUT" && /ride|bike|cycling/i.test(String(e.type ?? "")) &&
+      (num(e.moving_time) ?? num(e.workout_doc?.duration) ?? 0) >= 9000);
+    if (longRide) {
+      interferencia = `Tienes una salida larga el ${String(longRide.start_date_local).slice(0, 10)} (${longRide.name ?? "bici"}). Si hoy haces pierna, que sea ligera: RIR 3-4 y sin llegar al fallo.`;
+    }
+  } catch { /* sin aviso si intervals no responde */ }
+
+  const sessionsWeek = (await db.prepare(
+    "SELECT COUNT(*) AS n FROM gym_sessions WHERE finished_at IS NOT NULL AND date >= ?",
+  ).bind(addDays(date, -6)).first()) as any;
+
+  return {
+    fecha: date,
+    rutinas: (routines.results as any[]).map((r) => ({
+      ...r,
+      ejercicios: (routineEx.results as any[])
+        .filter((re) => re.routine_id === r.id)
+        .map((re) => ({
+          ...re,
+          ultima_vez: lastByExercise[re.exercise_id]
+            ? { fecha: lastByExercise[re.exercise_id].date, series: lastByExercise[re.exercise_id].sets.map((s) => ({ peso: s.weight_kg, reps: s.reps, rir: s.rir })) }
+            : null,
+          sugerencia: suggestion(re),
+        })),
+    })),
+    catalogo: exercises.results,
+    sesion_activa: active ? { ...active, series: activeSets } : null,
+    semana: {
+      sesiones: Number(sessionsWeek?.n ?? 0),
+      volumen_por_musculo: countByMuscle(week),
+      fatiga_reciente: countByMuscle(recent),
+      nota: "Series duras de los últimos 7 días, sin calentamiento. La movilidad no cuenta como fuerza.",
+    },
+    records: Object.values(prMap).sort((a: any, b: any) => b.rm_estimado - a.rm_estimado),
+    interferencia,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Rutas
 // ---------------------------------------------------------------------------
@@ -597,8 +731,89 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
     return Response.json({ ok: true });
   }
 
+
+  if (request.method === "GET" && url.pathname === "/api/gimnasio") {
+    return Response.json(await gimnasio(env));
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/gimnasio/sesion") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    const open: any = await env.DB.prepare("SELECT id FROM gym_sessions WHERE finished_at IS NULL ORDER BY id DESC LIMIT 1").first();
+    if (open) return Response.json({ ok: true, session_id: open.id, ya_estaba: true });
+    const routine: any = body?.routine_id
+      ? await env.DB.prepare("SELECT * FROM routines WHERE id = ?").bind(Number(body.routine_id)).first()
+      : null;
+    const name = routine?.name ?? String(body?.name ?? "Sesión libre").slice(0, 80);
+    const res = await env.DB.prepare(
+      "INSERT INTO gym_sessions (date, routine_id, name, started_at) VALUES (?, ?, ?, ?)",
+    ).bind(localDate(env), routine?.id ?? null, name, new Date().toISOString()).run();
+    await audit(env, "gimnasio_sesion_iniciada", { name });
+    return Response.json({ ok: true, session_id: res.meta.last_row_id });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/gimnasio/serie") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    const sessionId = Number(body?.session_id);
+    const exerciseId = Number(body?.exercise_id);
+    if (!Number.isInteger(sessionId) || !Number.isInteger(exerciseId)) {
+      return Response.json({ error: "Falta sesión o ejercicio" }, { status: 400 });
+    }
+    const kind = ["calentamiento", "normal", "drop", "fallo"].includes(body?.kind) ? body.kind : "normal";
+    const optNum = (v: unknown, lo: number, hi: number) => {
+      if (v == null || v === "") return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= lo && n <= hi ? n : undefined;
+    };
+    const weight = optNum(body?.weight_kg, 0, 500);
+    const reps = optNum(body?.reps, 0, 200);
+    const rir = optNum(body?.rir, 0, 10);
+    const seconds = optNum(body?.seconds, 0, 3600);
+    if ([weight, reps, rir, seconds].some((v) => v === undefined)) {
+      return Response.json({ error: "Valores de la serie fuera de rango" }, { status: 400 });
+    }
+    if (reps == null && seconds == null) {
+      return Response.json({ error: "La serie necesita repeticiones o segundos" }, { status: 400 });
+    }
+    await env.DB.prepare(
+      `INSERT INTO gym_sets (session_id, exercise_id, kind, weight_kg, reps, rir, seconds, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(sessionId, exerciseId, kind, weight, reps == null ? null : Math.round(reps), rir,
+      seconds == null ? null : Math.round(seconds), new Date().toISOString()).run();
+    return Response.json({ ok: true });
+  }
+
+  if (request.method === "DELETE" && url.pathname.startsWith("/api/gimnasio/serie/")) {
+    const id = Number(url.pathname.split("/").pop());
+    if (!Number.isInteger(id)) return Response.json({ error: "Id no válido" }, { status: 400 });
+    await env.DB.prepare("DELETE FROM gym_sets WHERE id = ?").bind(id).run();
+    return Response.json({ ok: true });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/gimnasio/finalizar") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    await env.DB.prepare("UPDATE gym_sessions SET finished_at = ?, notes = ? WHERE id = ? AND finished_at IS NULL")
+      .bind(new Date().toISOString(), body?.notes ? String(body.notes).slice(0, 1000) : null, Number(body?.session_id)).run();
+    await audit(env, "gimnasio_sesion_finalizada", { session_id: Number(body?.session_id) });
+    return Response.json({ ok: true });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/gimnasio/ejercicio") {
+    let body: any;
+    try { body = await request.json(); } catch { return Response.json({ error: "JSON no válido" }, { status: 400 }); }
+    if (!String(body?.name ?? "").trim() || !String(body?.muscle ?? "").trim()) {
+      return Response.json({ error: "El ejercicio necesita nombre y músculo" }, { status: 400 });
+    }
+    await env.DB.prepare("INSERT OR IGNORE INTO exercises (name, muscle, equipment, source) VALUES (?, ?, ?, 'Creado por el usuario')")
+      .bind(String(body.name).slice(0, 100), String(body.muscle).slice(0, 60),
+        body?.equipment ? String(body.equipment).slice(0, 60) : null).run();
+    return Response.json({ ok: true });
+  }
+
   if (request.method === "GET" && url.pathname === "/api/export") {
-    const tables = ["settings", "ftp_history", "daily_subjective", "weight_log", "foods", "food_entries", "water_log", "habit_defs", "habit_log", "audit_log"];
+    const tables = ["settings", "ftp_history", "daily_subjective", "weight_log", "foods", "food_entries", "water_log", "habit_defs", "habit_log", "exercises", "routines", "routine_exercises", "gym_sessions", "gym_sets", "audit_log"];
     const data: Record<string, unknown> = { exportado_en: new Date().toISOString() };
     for (const t of tables) {
       data[t] = (await env.DB.prepare(`SELECT * FROM ${t}`).all()).results;
@@ -751,6 +966,36 @@ function page(): string {
     <button class="secondary" id="habitAdd">Añadir hábito</button>
   </div>
 
+
+  <div class="card">
+    <div class="muted">Gimnasio</div>
+    <p class="warn" id="gymInterferencia"></p>
+    <div id="gymSemana"></div>
+    <label>Rutina</label>
+    <select id="routineSelect"></select>
+    <button id="gymStart">Empezar sesión</button>
+    <div id="gymSesion"></div>
+    <div class="grid">
+      <button class="secondary" data-descanso="60">Descanso 60 s</button>
+      <button class="secondary" data-descanso="90">Descanso 90 s</button>
+      <button class="secondary" data-descanso="120">Descanso 120 s</button>
+      <button class="secondary" data-descanso="180">Descanso 180 s</button>
+    </div>
+    <div class="big" id="gymTimer"></div>
+    <details>
+      <summary class="muted">Récords (1RM estimado)</summary>
+      <div id="gymRecords"></div>
+    </details>
+    <details>
+      <summary class="muted">Añadir ejercicio al catálogo</summary>
+      <label>Nombre</label><input type="text" id="exName">
+      <label>Músculo</label><input type="text" id="exMuscle" placeholder="Cuádriceps, Espalda, Core…">
+      <label>Material</label><input type="text" id="exEquip">
+      <button class="secondary" id="exAdd">Guardar ejercicio</button>
+    </details>
+    <p class="muted" id="gymMsg"></p>
+  </div>
+
   <div class="card">
     <div class="muted">Fuentes</div>
     <div id="fuentes"></div>
@@ -814,6 +1059,7 @@ async function cargar(){
   }
 
   cargarDiario();
+  cargarGimnasio();
   $("fuentes").innerHTML = d.fuentes.map(function(s){
     var extra = s.capturado_en ? "capturado " + new Date(s.capturado_en).toLocaleString("es-ES") +
       " · último dato " + s.ultimo_dato + " · " + s.dias + " días" :
@@ -927,6 +1173,116 @@ $("habitAdd").onclick = async function(){
   await postJson("/api/habito", { habit: $("habitNew").value.trim(), add: true });
   $("habitNew").value = "";
   cargarDiario();
+};
+
+
+var gymData = null;
+var gymTimerId = null;
+
+async function cargarGimnasio(){
+  var res = await fetch("/api/gimnasio");
+  if (!res.ok) return;
+  gymData = await res.json();
+  var d = gymData;
+  $("gymInterferencia").textContent = d.interferencia || "";
+  $("gymSemana").innerHTML =
+    fila("Sesiones esta semana", d.semana.sesiones) +
+    (d.semana.volumen_por_musculo.length
+      ? d.semana.volumen_por_musculo.map(function(m){ return fila(m.muscle, m.series + " series"); }).join("")
+      : '<p class="muted">Sin series registradas esta semana.</p>') +
+    '<p class="muted">' + d.semana.nota + "</p>" +
+    (d.semana.fatiga_reciente.length
+      ? '<p class="muted">Fatiga reciente (48 h): ' + d.semana.fatiga_reciente.map(function(m){ return m.muscle + " " + m.series; }).join(", ") + "</p>"
+      : "");
+  var sel = $("routineSelect");
+  var previo = sel.value;
+  sel.innerHTML = d.rutinas.map(function(r){ return '<option value="' + r.id + '">' + r.name + "</option>"; }).join("");
+  if (previo) sel.value = previo;
+  $("gymRecords").innerHTML = d.records.length
+    ? d.records.map(function(r){ return fila(r.ejercicio, r.rm_estimado + " kg · " + r.peso + "×" + r.reps + " · " + r.fecha); }).join("")
+    : '<p class="muted">Aún sin récords: se calculan con tus series.</p>';
+  pintarSesion();
+}
+
+function pintarSesion(){
+  var d = gymData;
+  var box = $("gymSesion");
+  if (!d.sesion_activa) { box.innerHTML = ""; $("gymStart").hidden = false; return; }
+  $("gymStart").hidden = true;
+  var rutina = d.rutinas.find(function(r){ return r.id === d.sesion_activa.routine_id; });
+  var ejercicios = rutina ? rutina.ejercicios : [];
+  var html = '<p><strong>' + d.sesion_activa.name + "</strong> · en curso</p>";
+  ejercicios.forEach(function(re){
+    var hechas = d.sesion_activa.series.filter(function(s){ return s.exercise_id === re.exercise_id; });
+    html += '<div class="card" style="background:#12181f"><strong>' + re.exercise_name + "</strong>" +
+      '<div class="muted">' + re.target_sets + "×" + re.reps_min + "-" + re.reps_max +
+      " · RIR " + re.target_rir + " · descanso " + re.rest_secs + " s" +
+      (re.backup_name ? " · reserva: " + re.backup_name : "") + "</div>" +
+      (re.ultima_vez ? '<div class="muted">Última vez (' + re.ultima_vez.fecha + "): " +
+        re.ultima_vez.series.map(function(s){ return (s.peso == null ? "" : s.peso + " kg × ") + s.reps; }).join(", ") + "</div>" : "") +
+      '<div class="muted">' + re.sugerencia.texto + "</div>" +
+      hechas.map(function(s){
+        return '<div class="row"><span>' + s.kind + " · " + (s.weight_kg == null ? "" : s.weight_kg + " kg × ") +
+          (s.reps == null ? s.seconds + " s" : s.reps) + (s.rir == null ? "" : " · RIR " + s.rir) +
+          '</span><button class="secondary" style="width:auto" data-borrar-serie="' + s.id + '">Borrar</button></div>';
+      }).join("") +
+      '<div class="grid">' +
+      '<div><label>Peso kg</label><input type="number" step="0.5" inputmode="decimal" id="w-' + re.exercise_id + '" value="' + (re.sugerencia.peso_sugerido == null ? "" : re.sugerencia.peso_sugerido) + '"></div>' +
+      '<div><label>Reps</label><input type="number" inputmode="numeric" id="r-' + re.exercise_id + '"></div>' +
+      '<div><label>RIR</label><input type="number" step="0.5" inputmode="decimal" id="rir-' + re.exercise_id + '" value="' + re.target_rir + '"></div>' +
+      '<div><label>Tipo</label><select id="k-' + re.exercise_id + '"><option value="normal">Normal</option><option value="calentamiento">Calentamiento</option><option value="drop">Drop</option><option value="fallo">Al fallo</option></select></div>' +
+      "</div>" +
+      '<button data-serie="' + re.exercise_id + '">Registrar serie</button></div>';
+  });
+  html += '<label>Notas de la sesión (dolor, técnica…)</label><textarea id="gymNotes" rows="2"></textarea>' +
+    '<button id="gymFinish">Finalizar sesión</button>';
+  box.innerHTML = html;
+
+  box.querySelectorAll("[data-serie]").forEach(function(b){
+    b.onclick = async function(){
+      var exId = b.getAttribute("data-serie");
+      var r = await postJson("/api/gimnasio/serie", {
+        session_id: gymData.sesion_activa.id, exercise_id: Number(exId),
+        weight_kg: $("w-" + exId).value, reps: $("r-" + exId).value,
+        rir: $("rir-" + exId).value, kind: $("k-" + exId).value });
+      $("gymMsg").textContent = r.ok ? "Serie registrada." : (r.data.error || "No se pudo registrar.");
+      if (r.ok) cargarGimnasio();
+    };
+  });
+  box.querySelectorAll("[data-borrar-serie]").forEach(function(b){
+    b.onclick = async function(){
+      await fetch("/api/gimnasio/serie/" + b.getAttribute("data-borrar-serie"), { method:"DELETE" });
+      cargarGimnasio();
+    };
+  });
+  $("gymFinish").onclick = async function(){
+    await postJson("/api/gimnasio/finalizar", { session_id: gymData.sesion_activa.id, notes: $("gymNotes").value });
+    $("gymMsg").textContent = "Sesión guardada.";
+    cargarGimnasio();
+  };
+}
+
+$("gymStart").onclick = async function(){
+  var r = await postJson("/api/gimnasio/sesion", { routine_id: Number($("routineSelect").value) });
+  $("gymMsg").textContent = r.ok ? "Sesión en curso." : "No se pudo empezar.";
+  if (r.ok) cargarGimnasio();
+};
+document.querySelectorAll("[data-descanso]").forEach(function(b){
+  b.onclick = function(){
+    var left = Number(b.getAttribute("data-descanso"));
+    clearInterval(gymTimerId);
+    $("gymTimer").textContent = left + " s";
+    gymTimerId = setInterval(function(){
+      left--;
+      $("gymTimer").textContent = left > 0 ? left + " s" : "¡A por la serie!";
+      if (left <= 0) { clearInterval(gymTimerId); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
+    }, 1000);
+  };
+});
+$("exAdd").onclick = async function(){
+  var r = await postJson("/api/gimnasio/ejercicio", { name: $("exName").value, muscle: $("exMuscle").value, equipment: $("exEquip").value });
+  $("gymMsg").textContent = r.ok ? "Ejercicio guardado." : (r.data.error || "No se pudo guardar.");
+  if (r.ok) cargarGimnasio();
 };
 
 $("loginBtn").onclick = async function(){
