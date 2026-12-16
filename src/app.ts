@@ -2376,10 +2376,10 @@ $("gpxFile").onchange = async function(){
   $("gpxMsg").textContent = "Leyendo GPX…";
   var text = await file.text();
   var pts = [];
-  var re = /<trkpt[^>]*lat="([\d.-]+)"[^>]*lon="([\d.-]+)"[^>]*>([\s\S]*?)<\/trkpt>/g;
+  var re = /<trkpt[^>]*lat="([\\d.-]+)"[^>]*lon="([\\d.-]+)"[^>]*>([\\s\\S]*?)<\\/trkpt>/g;
   var m;
   while ((m = re.exec(text)) !== null) {
-    var ele = /<ele>([\d.-]+)<\/ele>/.exec(m[3]);
+    var ele = /<ele>([\\d.-]+)<\\/ele>/.exec(m[3]);
     pts.push([Number(m[1]), Number(m[2]), ele ? Number(ele[1]) : 0]);
   }
   if (pts.length < 10) { $("gpxMsg").textContent = "No se encontraron puntos en el GPX."; return; }
