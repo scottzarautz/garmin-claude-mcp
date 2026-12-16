@@ -1512,8 +1512,7 @@ function page(): string {
   .neutral{fill:#232526;stroke:#060707;stroke-width:1.6}
   .heat-legend{display:flex;align-items:center;gap:.5rem;font-size:.75rem;color:var(--muted);margin-top:.5rem}
   .heat-legend .grad{flex:1;height:.5rem;border-radius:999px;background:linear-gradient(90deg,#2a2c2e,#4ea8de,#8ed081,#f6b81e,#f2994a,#eb5757)}
-  .subnav{display:flex;gap:.45rem;overflow-x:auto;padding:.55rem .2rem .7rem;scrollbar-width:none;position:sticky;top:5.2rem;z-index:39;background:rgba(6,7,7,.92);backdrop-filter:blur(10px);border-radius:14px}
-  .module h2{position:sticky;top:4.4rem;z-index:39;background:rgba(6,7,7,.92);backdrop-filter:blur(10px);padding:.35rem .2rem .1rem;border-radius:10px}
+  .subnav{display:flex;gap:.45rem;overflow-x:auto;padding:.55rem .2rem .7rem;scrollbar-width:none;position:sticky;top:5.4rem;z-index:39;background:rgba(6,7,7,.92);backdrop-filter:blur(10px);border-radius:14px}
   details.actividad{border-bottom:1px solid #232526;padding:.55rem 0}
   details.actividad summary{cursor:pointer;list-style:none}
   details.actividad summary::-webkit-details-marker{display:none}
@@ -2824,12 +2823,28 @@ async function cargarEntreno(){
   window.__actividades = d;
   pintarActividades("todas");
   if (!s.planificado_h) {
-    var plantilla = ["Descanso", "Cadencia y Fuerza A", "Descanso", "Rodaje Z2 y core", "Descanso", "Larga Z2 con desnivel", "Rodaje Z2"];
-    $("calendarioSemana").innerHTML += '<p class="warn">intervals.icu no tiene entrenos planificados esta semana, así que el plan de tu app anterior no se ve aquí. Plantilla provisional de tu patrón habitual: ' +
-      plantilla.map(function(x, i){ return diasSemana[i] + " " + x; }).join(" · ") +
-      '. Envíalos al Garmin desde esta pantalla y quedarán planificados de verdad.</p>';
+    var plantilla = [
+      ["Descanso", 0], ["Cadencia + Fuerza A", 60], ["Descanso", 0],
+      ["Rodaje Z2 + Casa Core", 75], ["Descanso", 0],
+      ["Larga Z2 con desnivel", 210], ["Rodaje Z2", 120],
+    ];
+    var horasPlantilla = plantilla.reduce(function(suma, x){ return suma + x[1]; }, 0) / 60;
+    $("semanaHoy").textContent = s.realizado_h + " de " + horasPlantilla.toFixed(1).replace(".", ",") + " h de bici (plan)";
+    $("semanaHoyBarra").style.width = Math.min(100, s.realizado_h / horasPlantilla * 100) + "%";
+    var hoyStr2 = new Date().toISOString().slice(0, 10);
+    var calHtml = s.dias.map(function(dia, i){
+      var hecho = dia.realizado.reduce(function(a, e){ return a + e.minutos; }, 0);
+      return '<div class="dia' + (hecho > 0 ? " hecho" : "") + (dia.fecha === hoyStr2 ? " hoy" : "") + '">' +
+        diasSemana[i] + "<b>" + dia.fecha.slice(8) + "</b>" +
+        (hecho ? hecho + " min hecho" : plantilla[i][0]) + "</div>";
+    }).join("");
+    $("calendarioSemana").innerHTML = calHtml;
+    $("calendarioHoy").innerHTML = calHtml;
+    $("entrenoNota").innerHTML = '<span class="warn">Semana según tu plan de 25 semanas. intervals.icu aún no tiene estos entrenos como eventos: envíalos al Garmin desde esta pantalla y quedarán planificados de verdad.</span>';
   }
-  $("entrenoNota").textContent = s.nota + " Fuente: " + d.fuente.nombre + ", " + new Date(d.fuente.capturado_en).toLocaleString("es-ES") + ".";
+  if (s.planificado_h) {
+    $("entrenoNota").textContent = s.nota + " Fuente: " + d.fuente.nombre + ", " + new Date(d.fuente.capturado_en).toLocaleString("es-ES") + ".";
+  }
 
   if (d.intensidad) {
     donut($("chartIntensidad"), d.intensidad.zonas_pct.map(function(pct, i){
