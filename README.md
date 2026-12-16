@@ -99,7 +99,7 @@ the intervals.icu data it already has access to:
 Setup:
 
 1. Generate a VAPID key pair: `npx @pushforge/builder vapid`
-2. Store both halves as secrets and set your contact email in
+2. Store both halves as secrets and check the contact in
    `VAPID_SUBJECT` in `wrangler.jsonc` (change `PUSH_TIMEZONE` too if you are
    not in Europe/Madrid):
 
