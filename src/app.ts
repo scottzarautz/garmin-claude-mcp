@@ -869,6 +869,13 @@ export async function handleAppRequest(request: Request, env: AppEnv): Promise<R
   }
   if (!env.DB) return Response.json({ error: "Falta la base de datos D1" }, { status: 503 });
 
+  if (request.method === "POST" && url.pathname === "/api/logout") {
+    return new Response(JSON.stringify({ ok: true }), {
+      headers: { "content-type": "application/json",
+        "set-cookie": "wolf_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0" },
+    });
+  }
+
   if (request.method === "GET" && url.pathname === "/api/estado") {
     try {
       return Response.json(await estado(env));
@@ -1488,7 +1495,7 @@ function page(): string {
     <div id="entrenoDias"></div>
     <p class="muted" id="entrenoNota"></p>
   </div>
-  <div class="card">
+  <div class="card" data-cic-card="progreso">
     <div class="muted">Intensidad 7 días</div>
     <div class="stacked" id="zonasStacked"></div><div class="chart" id="chartIntensidad"></div>
     <div id="intensidadTexto"></div>
@@ -1523,7 +1530,13 @@ function page(): string {
   </div>
 </div>
 <div class="panel" id="panel-entreno-ciclismo">
-  <div class="card">
+  <div class="seg" id="cicSeg">
+    <button data-cic="hoy" class="active">Hoy</button>
+    <button data-cic="biblioteca">Biblioteca</button>
+    <button data-cic="progreso">Progreso</button>
+    <button data-cic="historial">Historial</button>
+  </div>
+  <div class="card" data-cic-card="biblioteca">
     <div class="muted">Biblioteca de ciclismo</div>
     <div class="chips">
       <button data-biblio="z2:90">Rodaje Z2 · 90 min</button>
@@ -1536,12 +1549,12 @@ function page(): string {
     <div class="chart" id="chartHoras4"></div>
   </div>
 
-  <div class="card">
+  <div class="card" data-cic-card="hoy">
     <div class="muted">Durabilidad · última larga</div>
     <div id="durabilidad"></div>
   </div>
   
-  <div class="card">
+  <div class="card" data-cic-card="historial">
     <div class="muted">Salidas recientes</div>
     <div class="chart" id="chartTss"></div>
     <div id="recientes"></div>
@@ -1669,6 +1682,8 @@ function page(): string {
       <div id="photoResult"></div>
       <button class="secondary" id="photoAnalyze">Analizar foto</button>
     </details>
+    <label>Favoritos</label>
+    <div class="chips" id="favChips"></div>
     <label>Alimento del catálogo</label>
     <select id="foodSelect"></select>
     <div class="grid">
@@ -1769,6 +1784,8 @@ function page(): string {
   <div class="card">
     <div class="muted">Escenarios de ritmo</div>
     <div id="raceEscenarios"></div>
+    <div class="muted" style="margin-top:1rem">Tiempos de paso objetivo</div>
+    <div id="raceSplits"></div>
   </div>
   </div>
 <div class="panel" id="panel-carrera-avituallamiento">
@@ -2045,10 +2062,23 @@ async function cargarDiario(){
   $("objWater").value = d.agua.objetivo_ml;
   $("objProtein").value = Math.round(d.objetivo.protein_g / d.objetivo.peso_usado_kg * 10) / 10;
 
-  $("comidas").innerHTML = d.comidas.length ? d.comidas.map(function(c){
-    return '<div class="row"><span>' + c.meal + " · " + c.name + (c.grams ? " · " + c.grams + " g" : "") +
-      '</span><strong>' + Math.round(c.kcal) + ' kcal</strong></div>' +
-      '<button class="secondary" data-borrar="' + c.id + '">Borrar</button>';
+  $("favChips").innerHTML = d.catalogo.filter(function(a){ return a.favorite; }).map(function(a){
+    return '<button data-fav="' + a.id + '">' + a.name + "</button>";
+  }).join("");
+  document.querySelectorAll("[data-fav]").forEach(function(b){
+    b.onclick = function(){ $("foodSelect").value = b.getAttribute("data-fav"); $("foodGrams").focus(); };
+  });
+  var ordenMomentos = ["Desayuno", "Comida", "Merienda", "Entreno", "Cena", "Snack"];
+  $("comidas").innerHTML = d.comidas.length ? ordenMomentos.map(function(momento){
+    var delMomento = d.comidas.filter(function(c){ return (c.meal || "Comida") === momento; });
+    if (!delMomento.length) return "";
+    var kcalMomento = delMomento.reduce(function(s, c){ return s + c.kcal; }, 0);
+    return '<div class="muted" style="margin-top:.8rem">' + momento + " · " + Math.round(kcalMomento) + " kcal</div>" +
+      delMomento.map(function(c){
+        return '<div class="row"><span>' + c.name + (c.grams ? " · " + c.grams + " g" : "") +
+          '</span><strong>' + Math.round(c.kcal) + ' kcal</strong></div>' +
+          '<button class="secondary" data-borrar="' + c.id + '">Borrar</button>';
+      }).join("");
   }).join("") : '<p class="muted">Nada registrado todavía.</p>';
   document.querySelectorAll("[data-borrar]").forEach(function(b){
     b.onclick = async function(){
@@ -2294,33 +2324,51 @@ try { var savedMod = localStorage.getItem("wolf-modulo"); if (savedMod) showModu
 
 // --- Gráficos SVG sin librerías ---
 function lineChart(el, series, titulo){
-  var W = 640, H = 220, pad = 34;
+  var W = 640, H = 190, pad = 14;
   var all = [];
   series.forEach(function(s){ s.values.forEach(function(v){ if (v != null) all.push(v); }); });
-  if (!all.length) { el.innerHTML = ""; return; }
+  if (!all.length) { el.innerHTML = '<p class="muted">Sin datos todavía.</p>'; return; }
   var min = Math.min.apply(null, all), max = Math.max.apply(null, all);
-  if (min === max) { min -= 1; max += 1; }
-  var span = max - min; min -= span * 0.1; max += span * 0.1;
-  var n = Math.max.apply(null, series.map(function(s){ return s.values.length; }));
-  var x = function(i){ return pad + (W - pad * 2) * (n <= 1 ? 0 : i / (n - 1)); };
-  var y = function(v){ return H - 26 - (H - 52) * ((v - min) / (max - min)); };
-  var svg = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + titulo + '">';
-  [0, 0.5, 1].forEach(function(f){
-    var v = min + (max - min) * f;
-    svg += '<line x1="' + pad + '" x2="' + (W - pad) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="#26313f" stroke-width="1"/>' +
-      '<text x="2" y="' + (y(v) + 4) + '" fill="#93a5b5" font-size="15">' + Math.round(v) + "</text>";
-  });
-  series.forEach(function(s){
-    var pts = s.values.map(function(v, i){ return v == null ? null : x(i).toFixed(1) + "," + y(v).toFixed(1); }).filter(Boolean);
-    if (pts.length > 1) svg += '<polyline fill="none" stroke="' + s.color + '" stroke-width="3" stroke-linejoin="round" points="' + pts.join(" ") + '"/>';
-    var last = s.values.filter(function(v){ return v != null; }).pop();
-    if (last != null) svg += '<circle cx="' + x(s.values.lastIndexOf(last)) + '" cy="' + y(last) + '" r="5" fill="' + s.color + '"/>';
-  });
-  svg += "</svg>";
-  svg += '<div class="legend">' + series.map(function(s){
-    return '<span><i style="background:' + s.color + '"></i>' + s.name + "</span>";
-  }).join("") + "</div>";
-  el.innerHTML = svg;
+  if (max === min) { max += 1; min -= 1; }
+  var gid = "g" + Math.random().toString(36).slice(2, 8);
+  function punto(v, i, n){
+    var x = pad + (W - 2 * pad) * (n <= 1 ? 0 : i / (n - 1));
+    var y = H - pad - (H - 2 * pad) * ((v - min) / (max - min));
+    return [x, y];
+  }
+  function suave(pts){
+    if (pts.length < 3) return "M" + pts.map(function(p){ return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" L");
+    var d = "M" + pts[0][0].toFixed(1) + "," + pts[0][1].toFixed(1);
+    for (var i = 0; i < pts.length - 1; i++) {
+      var p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+      var c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = p1[1] + (p2[1] - p0[1]) / 6;
+      var c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = p2[1] - (p3[1] - p1[1]) / 6;
+      d += " C" + c1x.toFixed(1) + "," + c1y.toFixed(1) + " " + c2x.toFixed(1) + "," + c2y.toFixed(1) + " " + p2[0].toFixed(1) + "," + p2[1].toFixed(1);
+    }
+    return d;
+  }
+  var paths = series.map(function(s, si){
+    var pts = [];
+    s.values.forEach(function(v, i){ if (v != null) pts.push(punto(v, i, s.values.length)); });
+    if (!pts.length) return "";
+    var d = suave(pts);
+    var area = si === 0 ? '<path d="' + d + " L" + pts[pts.length - 1][0].toFixed(1) + "," + (H - pad) + " L" + pts[0][0].toFixed(1) + "," + (H - pad) + ' Z" fill="url(#' + gid + ')" stroke="none"/>' : "";
+    var last = pts[pts.length - 1];
+    return area + '<path d="' + d + '" fill="none" stroke="' + s.color + '" stroke-width="2.4" stroke-linecap="round"/>' +
+      '<circle cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="3.6" fill="' + s.color + '"/>';
+  }).join("");
+  el.innerHTML = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + titulo + '">' +
+    '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1">' +
+    '<stop offset="0" stop-color="' + series[0].color + '" stop-opacity=".28"/>' +
+    '<stop offset="1" stop-color="' + series[0].color + '" stop-opacity="0"/></linearGradient></defs>' +
+    [0.25, 0.5, 0.75].map(function(f){
+      var y = pad + (H - 2 * pad) * f;
+      return '<line x1="' + pad + '" x2="' + (W - pad) + '" y1="' + y + '" y2="' + y + '" stroke="#232526" stroke-width="1"/>';
+    }).join("") + paths + "</svg>" +
+    '<div class="legend">' + series.map(function(s){
+      var vals = s.values.filter(function(v){ return v != null; });
+      return '<span><i style="background:' + s.color + '"></i>' + s.name + (vals.length ? " · " + Math.round(vals[vals.length - 1] * 10) / 10 : "") + "</span>";
+    }).join("") + "</div>";
 }
 
 function barChart(el, items, titulo, color){
@@ -2528,6 +2576,20 @@ async function cargarCarrera(){
   if (!res.ok) return;
   var d = await res.json();
   $("raceCountdown").textContent = d.dias_restantes + " días";
+  (function(){
+    var salida = (d.salida || "22:00").split(":");
+    var base = Number(salida[0]) * 60 + Number(salida[1] || 0);
+    var filas = [];
+    for (var km = 25; km < d.distancia_km; km += 25) {
+      var min = base + (d.objetivo_h * 60) * (km / d.distancia_km);
+      var hh = Math.floor(min / 60) % 24, mm = Math.round(min % 60);
+      filas.push(fila("Km " + km, String(hh).padStart(2, "0") + ":" + String(mm).padStart(2, "0")));
+    }
+    var fin = base + d.objetivo_h * 60;
+    filas.push(fila("Meta · " + d.distancia_km + " km",
+      String(Math.floor(fin / 60) % 24).padStart(2, "0") + ":" + String(Math.round(fin % 60)).padStart(2, "0")));
+    $("raceSplits").innerHTML = filas.join("");
+  })();
   pintarPlan(d);
   $("headerDays").textContent = d.dias_restantes + " días";
   $("raceKpis").innerHTML =
@@ -2676,6 +2738,18 @@ function pintarActividades(filtro){
   }
   $("datosActividades").innerHTML = html || '<p class="muted">Sin actividades.</p>';
 }
+function pintarCic(nombre){
+  document.querySelectorAll("#cicSeg button").forEach(function(b){
+    b.classList.toggle("active", b.getAttribute("data-cic") === nombre);
+  });
+  document.querySelectorAll("[data-cic-card]").forEach(function(c){
+    c.style.display = c.getAttribute("data-cic-card") === nombre ? "" : "none";
+  });
+}
+document.querySelectorAll("#cicSeg button").forEach(function(b){
+  b.onclick = function(){ pintarCic(b.getAttribute("data-cic")); };
+});
+pintarCic("hoy");
 document.querySelectorAll("[data-biblio]").forEach(function(b){
   b.onclick = function(){
     var partes = b.getAttribute("data-biblio").split(":");
