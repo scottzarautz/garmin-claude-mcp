@@ -86,7 +86,7 @@ async function icu(env: AppEnv, path: string): Promise<any> {
 const WELLNESS_FIELDS = [
   "id", "ctl", "atl", "rampRate", "weight", "hrv", "restingHR",
   "sleepSecs", "sleepScore", "sleepQuality", "avgSleepingHR",
-  "bodyFat", "steps", "spO2", "respiration", "stress", "mood", "fatigue", "soreness",
+  "bodyFat", "steps", "spO2", "respiration", "stress", "mood", "fatigue", "soreness", "bodyBattery", "bodyBatteryCharged", "bodyBatteryDrained", "avgWakingRespiration",
 ] as const;
 
 function trimWellness(rows: any[]): any[] {
@@ -256,6 +256,15 @@ async function estado(env: AppEnv) {
       historial: ftpHistory,
       zonas: ftp ? zones(ftp) : [],
     },
+    cuerpo: (() => {
+      const latest = [...rows].reverse().find((r) => num(r.hrv) != null || num(r.sleepSecs) != null);
+      return latest ? {
+        fecha_dato: String(latest.id),
+        body_battery: num(latest.bodyBattery), estres: num(latest.stress),
+        spo2: num(latest.spO2), respiracion: num(latest.respiration) ?? num(latest.avgWakingRespiration),
+        pasos: num(latest.steps), grasa_pct: num(latest.bodyFat),
+      } : null;
+    })(),
     peso: weightRow ? { kg: num(weightRow.weight), fecha_dato: String(weightRow.id), fuente: "intervals.icu" } : null,
     subjetivo_hoy: subjective ?? null,
     series: rows.map((r) => ({
@@ -650,6 +659,36 @@ async function entreno(env: AppEnv) {
     intensidad,
     recientes,
     durabilidad,
+    heatmap: Array.from({ length: 84 }, (_, i) => {
+      const d = addDays(date, i - 83);
+      const dayActs = activities.filter((a) => String(a.start_date_local).slice(0, 10) === d);
+      return { fecha: d, minutos: Math.round(dayActs.reduce((s, a) => s + secs(a), 0) / 60),
+        tss: Math.round(dayActs.reduce((s, a) => s + (num(a.icu_training_load) ?? 0), 0)) };
+    }),
+    horas_4_semanas: [3, 2, 1, 0].map((back) => {
+      const from = addDays(monday, -7 * back);
+      const to = addDays(from, 6);
+      const rowsW = rides.filter((a) => { const d = String(a.start_date_local).slice(0, 10); return d >= from && d <= to; });
+      return { semana: from, horas: round1(rowsW.reduce((s, a) => s + secs(a), 0) / 3600),
+        tss: Math.round(rowsW.reduce((s, a) => s + (num(a.icu_training_load) ?? 0), 0)) };
+    }),
+    cadencia_media: (() => {
+      const vals = last7.map((a) => num(a.average_cadence)).filter((v): v is number => v != null && v > 0);
+      return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+    })(),
+    otras_actividades: activities
+      .filter((a) => !/ride|bike|cycling/i.test(String(a.type ?? "")))
+      .sort((a, b) => String(b.start_date_local).localeCompare(String(a.start_date_local)))
+      .slice(0, 12)
+      .map((a) => ({ fecha: String(a.start_date_local).slice(0, 10), tipo: a.type, nombre: a.name ?? a.type,
+        minutos: Math.round(secs(a) / 60), tss: Math.round(num(a.icu_training_load) ?? 0) })),
+    mejor_potencia: (() => {
+      const fields: [string, string][] = [["5 s", "icu_pm_p_max"], ["1 min", "icu_pm_1m"], ["5 min", "icu_pm_5m"], ["20 min", "icu_pm_20m"], ["60 min", "icu_pm_60m"]];
+      return fields.map(([label, f]) => {
+        const vals = rides.map((a) => num(a[f])).filter((v): v is number => v != null && v > 0);
+        return { duracion: label, vatios: vals.length ? Math.round(Math.max(...vals)) : null };
+      });
+    })(),
     fuente: { nombre: "intervals.icu", capturado_en: new Date().toISOString() },
   };
 }
@@ -1361,6 +1400,16 @@ function page(): string {
   .msg.coach{align-self:flex-start;background:#1a1b1c;border:1px solid var(--line);border-bottom-left-radius:6px}
   .chips{display:flex;gap:.45rem;flex-wrap:wrap;margin:.5rem 0}
   .chips button{width:auto;background:#1a1b1c;color:var(--text);border:1px solid var(--line);font-weight:600;font-size:.83rem;padding:.5rem .9rem;margin:0}
+  .heatmap{display:grid;grid-template-columns:repeat(14,1fr);gap:3px}
+  .heatmap i{aspect-ratio:1;border-radius:3px;background:#1a1b1c;display:block}
+  .calendario{display:grid;grid-template-columns:repeat(7,1fr);gap:.4rem;margin:.6rem 0}
+  .calendario .dia{background:#0a0b0c;border:1px solid var(--line);border-radius:12px;padding:.5rem .35rem;text-align:center;font-size:.72rem;color:var(--muted)}
+  .calendario .dia b{display:block;color:var(--text);font-size:.95rem}
+  .calendario .dia.hecho{border-color:var(--good)}
+  .calendario .dia.hoy{border-color:var(--accent)}
+  .ring-wrap{display:flex;align-items:center;gap:1.2rem}
+  .stacked{display:flex;height:.8rem;border-radius:999px;overflow:hidden;margin:.6rem 0}
+  .stacked i{display:block;height:100%}
 </style></head><body>
 <header><div style="font-size:1.7rem;filter:grayscale(1) brightness(2.2)">🐺</div><div><h1>The Wolf Race</h1><div class="sub">Datos propios · sin caja negra</div></div><div class="spacer"></div><span class="pill" id="headerDays">W300</span><span class="pill"><span class="dot"></span>Conectado</span></header>
 
@@ -1377,7 +1426,7 @@ function page(): string {
 <div class="panel active" id="panel-hoy-resumen">
   <div class="card">
     <div class="muted">Recuperación · <span id="recFecha"></span></div>
-    <div class="big" id="recScore">–</div>
+    <div class="ring-wrap"><div id="recRing"></div><div><div class="big" id="recScore">–</div><div class="muted" id="recLabel"></div></div></div>
     <div id="recPartes"></div>
     <div class="chart" id="chartRec"></div><p class="muted" id="recFormula"></p>
   </div>
@@ -1430,18 +1479,18 @@ function page(): string {
   </div>
   </section>
   <section class="module" id="mod-entreno"><h2>Entreno</h2>
-<div class="subnav"><button data-sub="entreno:semana" class="active">Semana</button><button data-sub="entreno:durabilidad" class="">Durabilidad</button><button data-sub="entreno:actividades" class="">Actividades</button></div>
+<div class="subnav"><button data-sub="entreno:semana" class="active">Semana</button><button data-sub="entreno:plan" class="">Plan</button><button data-sub="entreno:ciclismo" class="">Ciclismo</button><button data-sub="entreno:gimnasio" class="">Gimnasio</button><button data-sub="entreno:mapa" class="">Mapa muscular</button><button data-sub="entreno:otras" class="">Otras actividades</button></div>
 <div class="panel active" id="panel-entreno-semana">
   <div class="card">
     <div class="muted">Semana · planificado contra realizado</div>
-    <div class="kpis" id="entrenoKpis"></div>
+    <div class="kpis" id="entrenoKpis"></div><div class="calendario" id="calendarioSemana"></div>
     <div class="chart" id="chartSemana"></div>
     <div id="entrenoDias"></div>
     <p class="muted" id="entrenoNota"></p>
   </div>
   <div class="card">
     <div class="muted">Intensidad 7 días</div>
-    <div class="chart" id="chartIntensidad"></div>
+    <div class="stacked" id="zonasStacked"></div><div class="chart" id="chartIntensidad"></div>
     <div id="intensidadTexto"></div>
   </div>
 
@@ -1464,19 +1513,144 @@ function page(): string {
     <p class="muted" id="garminMsg"></p>
   </div>
 </div>
-<div class="panel" id="panel-entreno-durabilidad">
+
+<div class="panel" id="panel-entreno-plan">
+  <div class="card">
+    <div class="muted">Plan hasta la W300</div>
+    <div class="chart" id="chartPlan"></div>
+    <div id="planSemanas"></div>
+    <p class="muted">Plan generado desde la fecha de carrera con fases Base, Construcción, Específico y Semana de carrera, descarga cada cuarta semana. Es la estructura; las sesiones concretas se crean y envían desde Semana.</p>
+  </div>
+</div>
+<div class="panel" id="panel-entreno-ciclismo">
+  <div class="card">
+    <div class="muted">Biblioteca de ciclismo</div>
+    <div class="chips">
+      <button data-biblio="z2:90">Rodaje Z2 · 90 min</button>
+      <button data-biblio="cadencia:60">Cadencia y técnica · 60 min</button>
+      <button data-biblio="sweetspot:75">Sweet spot 3×12 · 75 min</button>
+      <button data-biblio="larga:240">Larga Z2 · 4 h</button>
+      <button data-biblio="z2:45">Recuperación Z1-Z2 · 45 min</button>
+    </div>
+    <p class="muted">Toca una sesión y queda preparada en Semana para enviarla al Garmin con estructura por %FTP.</p>
+    <div class="chart" id="chartHoras4"></div>
+  </div>
+
   <div class="card">
     <div class="muted">Durabilidad · última larga</div>
     <div id="durabilidad"></div>
   </div>
-  </div>
-<div class="panel" id="panel-entreno-actividades">
+  
   <div class="card">
     <div class="muted">Salidas recientes</div>
     <div class="chart" id="chartTss"></div>
     <div id="recientes"></div>
   </div>
   </div>
+<div class="panel active" id="panel-entreno-mapa">
+  <div class="card">
+    <div class="muted">Mapa muscular · series duras esta semana</div>
+    <div class="bodymap">
+      <figure>
+<svg viewBox="0 0 200 420" role="img" aria-label="Mapa muscular frontal">
+  <circle class="neutral" cx="100" cy="28" r="20"/>
+  <rect class="neutral" x="91" y="46" width="18" height="14" rx="4"/>
+  <ellipse class="muscle" data-muscle="Hombro" cx="57" cy="74" rx="21" ry="15"/>
+  <ellipse class="muscle" data-muscle="Hombro" cx="143" cy="74" rx="21" ry="15"/>
+  <path class="muscle" data-muscle="Pecho" d="M97 62 L76 64 Q66 82 72 98 Q86 106 97 100 Z"/>
+  <path class="muscle" data-muscle="Pecho" d="M103 62 L124 64 Q134 82 128 98 Q114 106 103 100 Z"/>
+  <polygon class="muscle" data-muscle="Bíceps" points="38,86 57,82 53,132 35,130"/>
+  <polygon class="muscle" data-muscle="Bíceps" points="162,86 143,82 147,132 165,130"/>
+  <polygon class="neutral" points="35,134 52,136 48,182 32,180"/>
+  <polygon class="neutral" points="165,134 148,136 152,182 168,180"/>
+  <circle class="neutral" cx="40" cy="190" r="9"/>
+  <circle class="neutral" cx="160" cy="190" r="9"/>
+  <rect class="muscle" data-muscle="Core" x="83" y="104" width="34" height="54" rx="9"/>
+  <polygon class="muscle" data-muscle="Core" points="80,104 66,112 70,156 82,158"/>
+  <polygon class="muscle" data-muscle="Core" points="120,104 134,112 130,156 118,158"/>
+  <polygon class="muscle" data-muscle="Glúteo medio" points="66,158 82,160 80,182 64,178"/>
+  <polygon class="muscle" data-muscle="Glúteo medio" points="134,158 118,160 120,182 136,178"/>
+  <polygon class="muscle" data-muscle="Cuádriceps" points="68,182 96,184 94,244 68,238"/>
+  <polygon class="muscle" data-muscle="Cuádriceps" points="132,182 104,184 106,244 132,238"/>
+  <circle class="neutral" cx="81" cy="252" r="10"/>
+  <circle class="neutral" cx="119" cy="252" r="10"/>
+  <polygon class="muscle" data-muscle="Gemelo" points="70,264 92,264 88,340 72,340"/>
+  <polygon class="muscle" data-muscle="Gemelo" points="130,264 108,264 112,340 128,340"/>
+  <ellipse class="neutral" cx="78" cy="356" rx="15" ry="8"/>
+  <ellipse class="neutral" cx="122" cy="356" rx="15" ry="8"/>
+</svg><figcaption>Frente</figcaption></figure>
+      <figure>
+<svg viewBox="0 0 200 420" role="img" aria-label="Mapa muscular posterior">
+  <circle class="neutral" cx="100" cy="28" r="20"/>
+  <rect class="neutral" x="91" y="46" width="18" height="14" rx="4"/>
+  <ellipse class="muscle" data-muscle="Hombro posterior" cx="57" cy="74" rx="21" ry="15"/>
+  <ellipse class="muscle" data-muscle="Hombro posterior" cx="143" cy="74" rx="21" ry="15"/>
+  <polygon class="muscle" data-muscle="Espalda" points="74,62 126,62 118,132 100,142 82,132"/>
+  <polygon class="muscle" data-muscle="Tríceps" points="38,86 57,82 53,132 35,130"/>
+  <polygon class="muscle" data-muscle="Tríceps" points="162,86 143,82 147,132 165,130"/>
+  <polygon class="neutral" points="35,134 52,136 48,182 32,180"/>
+  <polygon class="neutral" points="165,134 148,136 152,182 168,180"/>
+  <circle class="neutral" cx="40" cy="190" r="9"/>
+  <circle class="neutral" cx="160" cy="190" r="9"/>
+  <path class="muscle" data-muscle="Glúteo" d="M66 146 Q82 138 97 146 L96 182 Q78 190 66 176 Z"/>
+  <path class="muscle" data-muscle="Glúteo" d="M134 146 Q118 138 103 146 L104 182 Q122 190 134 176 Z"/>
+  <polygon class="muscle" data-muscle="Isquios" points="68,186 96,188 94,244 68,238"/>
+  <polygon class="muscle" data-muscle="Isquios" points="132,186 104,188 106,244 132,238"/>
+  <circle class="neutral" cx="81" cy="252" r="10"/>
+  <circle class="neutral" cx="119" cy="252" r="10"/>
+  <polygon class="muscle" data-muscle="Gemelo" points="68,262 94,262 90,318 84,342 72,342 70,300"/>
+  <polygon class="muscle" data-muscle="Gemelo" points="132,262 106,262 110,318 116,342 128,342 130,300"/>
+  <ellipse class="neutral" cx="78" cy="356" rx="15" ry="8"/>
+  <ellipse class="neutral" cx="122" cy="356" rx="15" ry="8"/>
+</svg><figcaption>Espalda</figcaption></figure>
+    </div>
+    <div class="heat-legend"><span>Sin trabajo</span><div class="grad"></div><span>Mucho volumen</span></div>
+    <p class="muted">Toca un músculo para ver su volumen, su fatiga reciente y sus ejercicios. Como en GymMane y openGym, el color es el volumen semanal; el detalle, al tocar.</p>
+    <div id="muscleDetail"></div>
+  </div>
+  </div>
+<div class="panel" id="panel-entreno-gimnasio">
+  <div class="card">
+    <div class="muted">Gimnasio</div>
+    <p class="warn" id="gymInterferencia"></p>
+    <div id="gymSemana"></div><div class="chart" id="chartGym"></div>
+    <label>Rutina</label>
+    <select id="routineSelect"></select>
+    <button id="gymStart">Empezar sesión</button>
+    <div id="gymSesion"></div>
+    <div class="grid">
+      <button class="secondary" data-descanso="60">Descanso 60 s</button>
+      <button class="secondary" data-descanso="90">Descanso 90 s</button>
+      <button class="secondary" data-descanso="120">Descanso 120 s</button>
+      <button class="secondary" data-descanso="180">Descanso 180 s</button>
+    </div>
+    <div class="big" id="gymTimer"></div>
+    <details>
+      <summary class="muted">Récords (1RM estimado)</summary>
+      <div id="gymRecords"></div>
+    </details>
+    <details>
+      <summary class="muted">Añadir ejercicio al catálogo</summary>
+      <label>Nombre</label><input type="text" id="exName">
+      <label>Músculo</label><input type="text" id="exMuscle" placeholder="Cuádriceps, Espalda, Core…">
+      <label>Material</label><input type="text" id="exEquip">
+      <button class="secondary" id="exAdd">Guardar ejercicio</button>
+    </details>
+    <p class="muted" id="gymMsg"></p>
+  </div>
+
+  </div>
+<div class="panel" id="panel-entreno-otras">
+  <div class="card">
+    <div class="muted">Otras actividades</div>
+    <div id="otrasActividades"></div>
+    <p class="muted">Fuerza está en su pantalla. Movilidad, caminar, monte y remo se leen de intervals.icu y su carga cuenta en el mapa de días, sin mezclarla con la fuerza.</p>
+  </div>
+  <div class="card">
+    <div class="muted">Mapa de días entrenados · 12 semanas</div>
+    <div class="chart" id="chartHeatmap"></div>
+  </div>
+</div>
   </section>
   <section class="module" id="mod-comida"><h2>Comida</h2>
 <div class="subnav"><button data-sub="comida:hoy" class="active">Hoy</button><button data-sub="comida:agua" class="">Agua y hábitos</button><button data-sub="comida:guia" class="">Guía</button></div>
@@ -1561,103 +1735,7 @@ function page(): string {
   </div>
   </div>
   </section>
-  <section class="module" id="mod-gimnasio"><h2>Gimnasio</h2>
-<div class="subnav"><button data-sub="gimnasio:mapa" class="active">Mapa muscular</button><button data-sub="gimnasio:sesion" class="">Sesión</button></div>
-<div class="panel active" id="panel-gimnasio-mapa">
-  <div class="card">
-    <div class="muted">Mapa muscular · series duras esta semana</div>
-    <div class="bodymap">
-      <figure>
-<svg viewBox="0 0 200 420" role="img" aria-label="Mapa muscular frontal">
-  <circle class="neutral" cx="100" cy="28" r="20"/>
-  <rect class="neutral" x="91" y="46" width="18" height="14" rx="4"/>
-  <ellipse class="muscle" data-muscle="Hombro" cx="57" cy="74" rx="21" ry="15"/>
-  <ellipse class="muscle" data-muscle="Hombro" cx="143" cy="74" rx="21" ry="15"/>
-  <path class="muscle" data-muscle="Pecho" d="M97 62 L76 64 Q66 82 72 98 Q86 106 97 100 Z"/>
-  <path class="muscle" data-muscle="Pecho" d="M103 62 L124 64 Q134 82 128 98 Q114 106 103 100 Z"/>
-  <polygon class="muscle" data-muscle="Bíceps" points="38,86 57,82 53,132 35,130"/>
-  <polygon class="muscle" data-muscle="Bíceps" points="162,86 143,82 147,132 165,130"/>
-  <polygon class="neutral" points="35,134 52,136 48,182 32,180"/>
-  <polygon class="neutral" points="165,134 148,136 152,182 168,180"/>
-  <circle class="neutral" cx="40" cy="190" r="9"/>
-  <circle class="neutral" cx="160" cy="190" r="9"/>
-  <rect class="muscle" data-muscle="Core" x="83" y="104" width="34" height="54" rx="9"/>
-  <polygon class="muscle" data-muscle="Core" points="80,104 66,112 70,156 82,158"/>
-  <polygon class="muscle" data-muscle="Core" points="120,104 134,112 130,156 118,158"/>
-  <polygon class="muscle" data-muscle="Glúteo medio" points="66,158 82,160 80,182 64,178"/>
-  <polygon class="muscle" data-muscle="Glúteo medio" points="134,158 118,160 120,182 136,178"/>
-  <polygon class="muscle" data-muscle="Cuádriceps" points="68,182 96,184 94,244 68,238"/>
-  <polygon class="muscle" data-muscle="Cuádriceps" points="132,182 104,184 106,244 132,238"/>
-  <circle class="neutral" cx="81" cy="252" r="10"/>
-  <circle class="neutral" cx="119" cy="252" r="10"/>
-  <polygon class="muscle" data-muscle="Gemelo" points="70,264 92,264 88,340 72,340"/>
-  <polygon class="muscle" data-muscle="Gemelo" points="130,264 108,264 112,340 128,340"/>
-  <ellipse class="neutral" cx="78" cy="356" rx="15" ry="8"/>
-  <ellipse class="neutral" cx="122" cy="356" rx="15" ry="8"/>
-</svg><figcaption>Frente</figcaption></figure>
-      <figure>
-<svg viewBox="0 0 200 420" role="img" aria-label="Mapa muscular posterior">
-  <circle class="neutral" cx="100" cy="28" r="20"/>
-  <rect class="neutral" x="91" y="46" width="18" height="14" rx="4"/>
-  <ellipse class="muscle" data-muscle="Hombro posterior" cx="57" cy="74" rx="21" ry="15"/>
-  <ellipse class="muscle" data-muscle="Hombro posterior" cx="143" cy="74" rx="21" ry="15"/>
-  <polygon class="muscle" data-muscle="Espalda" points="74,62 126,62 118,132 100,142 82,132"/>
-  <polygon class="muscle" data-muscle="Tríceps" points="38,86 57,82 53,132 35,130"/>
-  <polygon class="muscle" data-muscle="Tríceps" points="162,86 143,82 147,132 165,130"/>
-  <polygon class="neutral" points="35,134 52,136 48,182 32,180"/>
-  <polygon class="neutral" points="165,134 148,136 152,182 168,180"/>
-  <circle class="neutral" cx="40" cy="190" r="9"/>
-  <circle class="neutral" cx="160" cy="190" r="9"/>
-  <path class="muscle" data-muscle="Glúteo" d="M66 146 Q82 138 97 146 L96 182 Q78 190 66 176 Z"/>
-  <path class="muscle" data-muscle="Glúteo" d="M134 146 Q118 138 103 146 L104 182 Q122 190 134 176 Z"/>
-  <polygon class="muscle" data-muscle="Isquios" points="68,186 96,188 94,244 68,238"/>
-  <polygon class="muscle" data-muscle="Isquios" points="132,186 104,188 106,244 132,238"/>
-  <circle class="neutral" cx="81" cy="252" r="10"/>
-  <circle class="neutral" cx="119" cy="252" r="10"/>
-  <polygon class="muscle" data-muscle="Gemelo" points="68,262 94,262 90,318 84,342 72,342 70,300"/>
-  <polygon class="muscle" data-muscle="Gemelo" points="132,262 106,262 110,318 116,342 128,342 130,300"/>
-  <ellipse class="neutral" cx="78" cy="356" rx="15" ry="8"/>
-  <ellipse class="neutral" cx="122" cy="356" rx="15" ry="8"/>
-</svg><figcaption>Espalda</figcaption></figure>
-    </div>
-    <div class="heat-legend"><span>Sin trabajo</span><div class="grad"></div><span>Mucho volumen</span></div>
-    <p class="muted">Toca un músculo para ver su volumen, su fatiga reciente y sus ejercicios. Como en GymMane y openGym, el color es el volumen semanal; el detalle, al tocar.</p>
-    <div id="muscleDetail"></div>
-  </div>
-  </div>
-<div class="panel" id="panel-gimnasio-sesion">
-  <div class="card">
-    <div class="muted">Gimnasio</div>
-    <p class="warn" id="gymInterferencia"></p>
-    <div id="gymSemana"></div><div class="chart" id="chartGym"></div>
-    <label>Rutina</label>
-    <select id="routineSelect"></select>
-    <button id="gymStart">Empezar sesión</button>
-    <div id="gymSesion"></div>
-    <div class="grid">
-      <button class="secondary" data-descanso="60">Descanso 60 s</button>
-      <button class="secondary" data-descanso="90">Descanso 90 s</button>
-      <button class="secondary" data-descanso="120">Descanso 120 s</button>
-      <button class="secondary" data-descanso="180">Descanso 180 s</button>
-    </div>
-    <div class="big" id="gymTimer"></div>
-    <details>
-      <summary class="muted">Récords (1RM estimado)</summary>
-      <div id="gymRecords"></div>
-    </details>
-    <details>
-      <summary class="muted">Añadir ejercicio al catálogo</summary>
-      <label>Nombre</label><input type="text" id="exName">
-      <label>Músculo</label><input type="text" id="exMuscle" placeholder="Cuádriceps, Espalda, Core…">
-      <label>Material</label><input type="text" id="exEquip">
-      <button class="secondary" id="exAdd">Guardar ejercicio</button>
-    </details>
-    <p class="muted" id="gymMsg"></p>
-  </div>
-
-  </div>
-  </section>
-  <section class="module" id="mod-carrera"><h2>Carrera</h2>
+    <section class="module" id="mod-carrera"><h2>Carrera</h2>
 <div class="subnav"><button data-sub="carrera:resumen" class="active">Resumen</button><button data-sub="carrera:ruta" class="">Ruta y ritmo</button><button data-sub="carrera:avituallamiento" class="">Avituallamiento</button><button data-sub="carrera:material" class="">Material</button></div>
 <div class="panel active" id="panel-carrera-resumen">
 
@@ -1733,9 +1811,45 @@ function page(): string {
   </div>
   </div>
   </section>
-  <section class="module" id="mod-datos"><h2>Datos</h2>
-<div class="subnav"><button data-sub="datos:ftp" class="active">FTP y zonas</button><button data-sub="datos:fuentes" class="">Fuentes y copia</button></div>
-<div class="panel active" id="panel-datos-ftp">
+    <section class="module" id="mod-datos"><h2>Datos</h2>
+<div class="subnav"><button data-sub="datos:rendimiento" class="active">Rendimiento</button><button data-sub="datos:cuerpo" class="">Cuerpo</button><button data-sub="datos:actividades" class="">Actividades</button></div>
+<div class="panel active" id="panel-datos-rendimiento">
+  <div class="card">
+    <div class="muted">Rendimiento</div>
+    <div class="kpis" id="datosKpis"></div>
+    <div class="chart" id="chartDatosCarga"></div>
+    <div id="datosRendimiento"></div>
+  </div>
+  <div class="card">
+    <div class="muted">Curva de potencia</div>
+    <div class="chart" id="chartPotencia"></div>
+    <div id="curvaPotencia"></div>
+    <p class="muted">Mejores valores registrados en tus salidas de intervals.icu. Si un campo no viene de la fuente, se muestra vacío, no inventado.</p>
+  </div>
+</div>
+<div class="panel" id="panel-datos-cuerpo">
+  <div class="card">
+    <div class="muted">Cuerpo</div>
+    <div class="kpis" id="cuerpoKpis"></div>
+    <div class="chart" id="chartCuerpo"></div>
+    <div id="cuerpoDetalle"></div>
+  </div>
+</div>
+<div class="panel" id="panel-datos-actividades">
+  <div class="card">
+    <div class="muted">Actividades</div>
+    <div class="chips" id="actividadFiltros">
+      <button data-filtro="todas">Todas</button>
+      <button data-filtro="bici">Bici</button>
+      <button data-filtro="otras">Otras</button>
+    </div>
+    <div id="datosActividades"></div>
+  </div>
+</div>
+  </section>
+  <section class="module" id="mod-ajustes"><h2>Ajustes</h2>
+<div class="subnav"><button data-sub="ajustes:perfil" class="active">Perfil y FTP</button><button data-sub="ajustes:conexiones" class="">Conexiones y copia</button></div>
+<div class="panel active" id="panel-ajustes-perfil">
   <div class="card">
     <div class="muted">FTP único</div>
     <div class="big" id="ftpValor">–</div>
@@ -1755,21 +1869,22 @@ function page(): string {
   </div>
 
   </div>
-<div class="panel" id="panel-datos-fuentes">
+<div class="panel" id="panel-ajustes-conexiones">
   <div class="card">
     <div class="muted">Fuentes</div>
     <div id="fuentes"></div>
     <p><a href="/api/export">Descargar copia de tus datos (JSON)</a> · <a href="/notificaciones">Notificaciones</a></p>
   </div>
   </div>
+  
   </section>
   <nav id="mainNav">
     <button data-mod="hoy" class="active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg><span>Hoy</span></button>
     <button data-mod="entreno"><svg viewBox="0 0 24 24"><circle cx="6" cy="17" r="3.5"/><circle cx="18" cy="17" r="3.5"/><path d="M6 17 10 8h5l3 9M10 8 8.5 5H6M15 8l-1.5-3H11"/></svg><span>Entreno</span></button>
     <button data-mod="comida"><svg viewBox="0 0 24 24"><path d="M5 3v7M8.5 3v7M6.7 3v18M6.7 10h1.8M17 3c-1.7 1.8-2.5 4.5-2.5 7 0 1.7.8 2.5 2.5 2.5V21"/></svg><span>Comida</span></button>
-    <button data-mod="gimnasio"><svg viewBox="0 0 24 24"><path d="M7 7v10M17 7v10M4 9.5v5M20 9.5v5M7 12h10"/></svg><span>Gimnasio</span></button>
     <button data-mod="carrera"><svg viewBox="0 0 24 24"><path d="M5 21V4h11l-2.5 4L16 12H5"/></svg><span>Carrera</span></button>
     <button data-mod="datos"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg><span>Datos</span></button>
+    <button data-mod="ajustes"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg><span>Ajustes</span></button>
   </nav>
 </div>
 
@@ -1793,6 +1908,8 @@ async function cargar(){
   var r = d.recuperacion;
   $("recFecha").textContent = r ? "datos del " + r.fecha_dato : "sin datos";
   $("recScore").textContent = r && r.score != null ? r.score + "/100" : "–";
+  ring($("recRing"), r ? r.score : null);
+  $("recLabel").textContent = r && r.score != null ? (r.score >= 75 ? "Recuperado" : r.score >= 55 ? "Aceptable" : "Recuperación baja") : "Sin datos";
   $("recPartes").innerHTML = r ? r.partes.map(function(p){
     return fila(p.nombre + " · " + p.valor, p.puntos + " pts · peso " + p.peso + "%") +
       '<div class="muted">' + p.detalle + "</div>";
@@ -1844,6 +1961,40 @@ async function cargar(){
       { name: "Sueño h", color: "#c77dff", values: d.series.map(function(s){ return s.sueno_h; }) },
     ], "Recuperación 6 semanas");
   }
+  $("datosKpis").innerHTML =
+    '<div class="kpi"><b>' + (c ? c.ctl : "–") + '</b><span>Fitness CTL</span></div>' +
+    '<div class="kpi"><b>' + (c ? c.atl : "–") + '</b><span>Fatiga ATL</span></div>' +
+    '<div class="kpi"><b>' + (c ? c.tsb : "–") + '</b><span>Forma TSB</span></div>' +
+    '<div class="kpi"><b>' + (f.vigente_w || "–") + ' W</b><span>FTP</span></div>' +
+    '<div class="kpi"><b>' + (f.eftp_intervals_w || "–") + ' W</b><span>eFTP</span></div>' +
+    '<div class="kpi"><b>' + (d.peso ? d.peso.kg + " kg" : "–") + '</b><span>Peso</span></div>';
+  if (d.series) {
+    lineChart($("chartDatosCarga"), [
+      { name: "CTL", color: "#8ed081", values: d.series.map(function(s){ return s.ctl; }) },
+      { name: "ATL", color: "#eb5757", values: d.series.map(function(s){ return s.atl; }) },
+      { name: "TSB", color: "#4ea8de", values: d.series.map(function(s){ return s.tsb; }) },
+    ], "Carga");
+    lineChart($("chartCuerpo"), [
+      { name: "VFC", color: "#35c4b5", values: d.series.map(function(s){ return s.hrv; }) },
+      { name: "Pulso reposo", color: "#f6b81e", values: d.series.map(function(s){ return s.rhr; }) },
+      { name: "Peso", color: "#b388ff", values: d.series.map(function(s){ return s.peso; }) },
+    ], "Cuerpo");
+  }
+  $("datosRendimiento").innerHTML =
+    fila("Rampa 7 días", c && c.rampa_7d != null ? c.rampa_7d : "–") +
+    fila("Fitness 28 días", c && c.fitness_28d != null ? (c.fitness_28d >= 0 ? "+" : "") + c.fitness_28d : "–") +
+    fila("FTP estado", f.estado === "confirmado" ? "Confirmado" : "Provisional, pendiente de confirmar") +
+    '<p class="muted">CTL fitness, ATL fatiga, TSB forma = CTL − ATL. Glosario rápido para leer la pantalla sin caja negra.</p>';
+  var cu = d.cuerpo || {};
+  $("cuerpoKpis").innerHTML =
+    '<div class="kpi"><b>' + (cu.body_battery == null ? "–" : Math.round(cu.body_battery)) + '</b><span>Body Battery</span></div>' +
+    '<div class="kpi"><b>' + (cu.estres == null ? "–" : Math.round(cu.estres)) + '</b><span>Estrés</span></div>' +
+    '<div class="kpi"><b>' + (cu.spo2 == null ? "–" : Math.round(cu.spo2) + "%") + '</b><span>SpO2</span></div>' +
+    '<div class="kpi"><b>' + (cu.respiracion == null ? "–" : Math.round(cu.respiracion)) + '</b><span>Respiración</span></div>' +
+    '<div class="kpi"><b>' + (cu.pasos == null ? "–" : Math.round(cu.pasos)) + '</b><span>Pasos</span></div>' +
+    '<div class="kpi"><b>' + (cu.grasa_pct == null ? "–" : cu.grasa_pct + "%") + '</b><span>Grasa</span></div>';
+  $("cuerpoDetalle").innerHTML = '<p class="muted">Señales de Garmin vía intervals.icu' +
+    (cu.fecha_dato ? ", datos del " + cu.fecha_dato : "") + '. Lo que la fuente no manda se muestra vacío.</p>';
   $("revisionSemanal").innerHTML =
     fila("Recuperación hoy", r && r.score != null ? r.score + "/100" : "sin datos") +
     fila("Fitness · fatiga · forma", c ? c.ctl + " · " + c.atl + " · " + c.tsb : "sin datos") +
@@ -2216,6 +2367,44 @@ function muscleBars(el, items){
   }).join("");
 }
 
+
+function ring(el, score){
+  var R = 52, C = 2 * Math.PI * R;
+  var pct = score == null ? 0 : Math.max(0, Math.min(100, score)) / 100;
+  var color = score == null ? "#2a2c2e" : score >= 75 ? "#8ed081" : score >= 55 ? "#f6b81e" : "#eb5757";
+  el.innerHTML = '<svg viewBox="0 0 130 130" style="width:118px;height:118px">' +
+    '<circle cx="65" cy="65" r="' + R + '" fill="none" stroke="#1a1b1c" stroke-width="11"/>' +
+    '<circle cx="65" cy="65" r="' + R + '" fill="none" stroke="' + color + '" stroke-width="11" stroke-linecap="round" ' +
+    'stroke-dasharray="' + (C * pct) + " " + C + '" transform="rotate(-90 65 65)"/>' +
+    '<text x="65" y="72" fill="#f5f5f0" font-size="30" font-weight="800" text-anchor="middle">' + (score == null ? "–" : score) + "</text></svg>";
+}
+
+function pintarPlan(d){
+  var hoy = new Date();
+  var carrera = new Date(d.fecha + "T12:00:00");
+  var semanas = Math.max(1, Math.ceil((carrera - hoy) / (7 * 86400000)));
+  var filas = [];
+  for (var i = 0; i < semanas; i++) {
+    var restantes = semanas - i;
+    var fase = restantes <= 1 ? "Semana de carrera" : restantes <= 6 ? "Específico" : restantes <= 14 ? "Construcción" : "Base";
+    var progreso = semanas <= 1 ? 1 : i / (semanas - 1);
+    var horas = 6 + progreso * 7;
+    if ((i + 1) % 4 === 0 && restantes > 1) horas *= 0.62;
+    if (restantes === 1) horas = 3;
+    if (restantes === 2) horas *= 0.7;
+    var lunes = new Date(hoy.getTime() + i * 7 * 86400000);
+    filas.push({ semana: i + 1, fecha: lunes.toISOString().slice(0, 10), fase: fase, horas: Math.round(horas * 10) / 10 });
+  }
+  barChart($("chartPlan"), filas.map(function(f){
+    return { label: "S" + f.semana, value: f.horas,
+      color: f.fase === "Base" ? "#4ea8de" : f.fase === "Construcción" ? "#8ed081" : f.fase === "Específico" ? "#f6b81e" : "#eb5757" };
+  }), "Horas por semana");
+  $("planSemanas").innerHTML = filas.map(function(f){
+    return fila("Semana " + f.semana + " · " + f.fecha, f.horas + " h") +
+      '<div class="muted">' + f.fase + ((f.semana % 4 === 0 && f.fase !== "Semana de carrera") ? " · descarga" : "") + "</div>";
+  }).join("");
+}
+
 // --- Entreno ---
 async function cargarEntreno(){
   var res = await fetch("/api/entreno");
@@ -2241,15 +2430,56 @@ async function cargarEntreno(){
     return fila(dia.fecha.slice(8) + "/" + dia.fecha.slice(5, 7) + (dia.futuro ? " · futuro" : ""), hecho || (dia.futuro ? plan : "—")) +
       '<div class="muted">Plan: ' + plan + "</div>";
   }).join("");
+  $("calendarioSemana").innerHTML = s.dias.map(function(dia, i){
+    var hecho = dia.realizado.reduce(function(a, e){ return a + e.minutos; }, 0);
+    var plan = dia.planificado.reduce(function(a, e){ return a + e.minutos; }, 0);
+    var hoyStr = new Date().toISOString().slice(0, 10);
+    return '<div class="dia' + (hecho > 0 ? " hecho" : "") + (dia.fecha === hoyStr ? " hoy" : "") + '">' +
+      diasSemana[i] + "<b>" + dia.fecha.slice(8) + "</b>" +
+      (hecho ? hecho + " min" : plan ? plan + " min plan" : "Descanso") + "</div>";
+  }).join("");
+  if (d.heatmap) {
+    $("chartHeatmap").innerHTML = '<div class="heatmap">' + d.heatmap.map(function(h){
+      var color = h.minutos === 0 ? "#1a1b1c" : h.minutos < 45 ? "#2e5e3a" : h.minutos < 90 ? "#4c9a5f" : h.minutos < 180 ? "#8ed081" : "#f6b81e";
+      return '<i title="' + h.fecha + " · " + h.minutos + ' min" style="background:' + color + '"></i>';
+    }).join("") + '</div><div class="legend"><span>Menos</span><span>Más minutos entrenados</span></div>';
+  }
+  $("otrasActividades").innerHTML = d.otras_actividades && d.otras_actividades.length
+    ? d.otras_actividades.map(function(a){
+        return fila(a.fecha.slice(8) + "/" + a.fecha.slice(5, 7) + " · " + a.nombre, a.minutos + " min · TSS " + a.tss) +
+          '<div class="muted">' + a.tipo + "</div>";
+      }).join("")
+    : '<p class="muted">Sin otras actividades recientes en intervals.icu.</p>';
+  if (d.mejor_potencia) {
+    barChart($("chartPotencia"), d.mejor_potencia.map(function(m){
+      return { label: m.duracion, value: m.vatios || 0, color: "#f6b81e" };
+    }), "Curva de potencia");
+    $("curvaPotencia").innerHTML = d.mejor_potencia.map(function(m){
+      return fila(m.duracion, m.vatios ? m.vatios + " W" : "sin dato");
+    }).join("") + (d.cadencia_media ? fila("Cadencia media 7 días", d.cadencia_media + " rpm") : "");
+  }
+  if (d.horas_4_semanas) {
+    barChart($("chartHoras4"), d.horas_4_semanas.map(function(w){
+      return { label: w.semana.slice(8) + "/" + w.semana.slice(5, 7), value: w.horas, color: "#8ed081" };
+    }), "Horas por semana");
+  }
+  window.__actividades = d;
+  pintarActividades("todas");
   $("entrenoNota").textContent = s.nota + " Fuente: " + d.fuente.nombre + ", " + new Date(d.fuente.capturado_en).toLocaleString("es-ES") + ".";
 
   if (d.intensidad) {
     donut($("chartIntensidad"), d.intensidad.zonas_pct.map(function(pct, i){
       return { name: "Z" + (i + 1), value: pct, color: ["#4cc2ff", "#52d273", "#ffd166", "#ffb454", "#ff6b6b", "#c77dff"][i] || "#93a5b5" };
     }), d.intensidad.z1_z2_pct + "%");
+    $("zonasStacked").innerHTML = d.intensidad.zonas_pct.map(function(pct, i){
+      return '<i style="width:' + pct + '%;background:' + ["#4ea8de", "#8ed081", "#ffd166", "#f6b81e", "#eb5757", "#b388ff"][i] + '"></i>';
+    }).join("");
     $("intensidadTexto").innerHTML = fila("Z1-Z2", d.intensidad.z1_z2_pct + "% · objetivo " + d.intensidad.objetivo_z1_z2_pct + "%") +
       '<p class="muted">' + d.intensidad.nota + "</p>";
   } else {
+    $("zonasStacked").innerHTML = d.intensidad.zonas_pct.map(function(pct, i){
+      return '<i style="width:' + pct + '%;background:' + ["#4ea8de", "#8ed081", "#ffd166", "#f6b81e", "#eb5757", "#b388ff"][i] + '"></i>';
+    }).join("");
     $("intensidadTexto").innerHTML = '<p class="muted">Sin tiempos en zona en los últimos 7 días.</p>';
   }
 
@@ -2298,6 +2528,7 @@ async function cargarCarrera(){
   if (!res.ok) return;
   var d = await res.json();
   $("raceCountdown").textContent = d.dias_restantes + " días";
+  pintarPlan(d);
   $("headerDays").textContent = d.dias_restantes + " días";
   $("raceKpis").innerHTML =
     '<div class="kpi"><b>' + d.distancia_km + ' km</b><span>Distancia</span></div>' +
@@ -2424,6 +2655,39 @@ $("gpxFile").onchange = async function(){
   if (r.ok) cargarCarrera();
 };
 
+
+
+function pintarActividades(filtro){
+  var d = window.__actividades;
+  if (!d) return;
+  var html = "";
+  if (filtro !== "otras") {
+    html += d.recientes.map(function(a){
+      return fila(a.fecha.slice(8) + "/" + a.fecha.slice(5, 7) + " · " + a.nombre, a.tss + " TSS") +
+        '<div class="muted">Bici · ' + a.minutos + " min" + (a.km ? " · " + a.km + " km" : "") +
+        (a.np ? " · NP " + a.np + " W" : "") + (a.fc_media ? " · FC " + a.fc_media : "") + "</div>";
+    }).join("");
+  }
+  if (filtro !== "bici" && d.otras_actividades) {
+    html += d.otras_actividades.map(function(a){
+      return fila(a.fecha.slice(8) + "/" + a.fecha.slice(5, 7) + " · " + a.nombre, a.tss + " TSS") +
+        '<div class="muted">' + a.tipo + " · " + a.minutos + " min</div>";
+    }).join("");
+  }
+  $("datosActividades").innerHTML = html || '<p class="muted">Sin actividades.</p>';
+}
+document.querySelectorAll("[data-biblio]").forEach(function(b){
+  b.onclick = function(){
+    var partes = b.getAttribute("data-biblio").split(":");
+    $("garminPreset").value = partes[0];
+    $("garminMinutes").value = partes[1];
+    document.querySelector('[data-sub="entreno:semana"]').click();
+    $("garminMsg").textContent = "Sesión preparada. Elige la fecha y pulsa Enviar al Garmin.";
+  };
+});
+document.querySelectorAll("[data-filtro]").forEach(function(b){
+  b.onclick = function(){ pintarActividades(b.getAttribute("data-filtro")); };
+});
 
 // --- Coach ---
 async function preguntarCoach(texto){
