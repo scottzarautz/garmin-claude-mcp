@@ -601,6 +601,18 @@ async function entreno(env: AppEnv) {
       fc_media: num(a.average_heartrate) != null ? Math.round(num(a.average_heartrate)!) : null,
       cadencia: num(a.average_cadence) != null ? Math.round(num(a.average_cadence)!) : null,
       desacoplamiento_pct: num(a.decoupling) != null ? round1(num(a.decoupling)!) : null,
+      velocidad_kmh: num(a.average_speed) != null ? round1(num(a.average_speed)! * 3.6) : null,
+      fc_max: num(a.max_heartrate) != null ? Math.round(num(a.max_heartrate)!) : null,
+      potencia_max: num(a.max_watts) != null ? Math.round(num(a.max_watts)!) : null,
+      calorias: num(a.calories) != null ? Math.round(num(a.calories)!) : null,
+      trabajo_kj: num(a.icu_joules) != null ? Math.round(num(a.icu_joules)! / 1000) : null,
+      eficiencia: num(a.icu_efficiency_factor) != null ? round1(num(a.icu_efficiency_factor)!) : null,
+      temperatura: num(a.average_temp) != null ? Math.round(num(a.average_temp)!) : null,
+      zonas_pct: (() => {
+        const zt = Array.isArray(a.icu_zone_times) ? a.icu_zone_times.map((z: any) => num(z?.secs) ?? 0) : [];
+        const total = zt.reduce((x: number, y: number) => x + y, 0);
+        return total > 0 ? zt.slice(0, 6).map((s: number) => Math.round(s / total * 100)) : null;
+      })(),
     };
   });
 
@@ -659,6 +671,60 @@ async function entreno(env: AppEnv) {
     intensidad,
     recientes,
     durabilidad,
+    indicadores: (() => {
+      const cargaDia = (d: string) => activities
+        .filter((a) => String(a.start_date_local).slice(0, 10) === d)
+        .reduce((s, a) => s + (num(a.icu_training_load) ?? 0), 0);
+      const ultimos7 = Array.from({ length: 7 }, (_, i) => cargaDia(addDays(date, i - 6)));
+      const ultimos28 = Array.from({ length: 28 }, (_, i) => cargaDia(addDays(date, i - 27)));
+      const media7 = ultimos7.reduce((a, b) => a + b, 0) / 7;
+      const media28 = ultimos28.reduce((a, b) => a + b, 0) / 28;
+      const sd = Math.sqrt(ultimos7.reduce((s, v) => s + (v - media7) ** 2, 0) / 7);
+      return {
+        acwr: media28 > 0 ? round1(media7 / media28) : null,
+        monotonia: sd > 0 ? round1(media7 / sd) : null,
+        strain: sd > 0 ? Math.round(ultimos7.reduce((a, b) => a + b, 0) * (media7 / sd)) : null,
+        tss_7d: Math.round(ultimos7.reduce((a, b) => a + b, 0)),
+      };
+    })(),
+    comparar: (() => {
+      const bloque = (desde: string, hasta: string) => {
+        const rowsB = rides.filter((a) => { const d = String(a.start_date_local).slice(0, 10); return d >= desde && d <= hasta; });
+        const media = (f: string) => {
+          const vals = rowsB.map((a) => num(a[f])).filter((v): v is number => v != null && v > 0);
+          return vals.length ? vals.reduce((x, y) => x + y, 0) / vals.length : null;
+        };
+        return {
+          sesiones: rowsB.length,
+          horas: round1(rowsB.reduce((s, a) => s + secs(a), 0) / 3600),
+          km: Math.round(rowsB.reduce((s, a) => s + (num(a.distance) ?? 0), 0) / 1000),
+          desnivel: Math.round(rowsB.reduce((s, a) => s + (num(a.total_elevation_gain) ?? 0), 0)),
+          tss: Math.round(rowsB.reduce((s, a) => s + (num(a.icu_training_load) ?? 0), 0)),
+          np: media("icu_weighted_avg_watts") != null ? Math.round(media("icu_weighted_avg_watts")!) : null,
+          cadencia: media("average_cadence") != null ? Math.round(media("average_cadence")!) : null,
+          fc: media("average_heartrate") != null ? Math.round(media("average_heartrate")!) : null,
+        };
+      };
+      return {
+        actual: bloque(addDays(date, -27), date),
+        anterior: bloque(addDays(date, -55), addDays(date, -28)),
+      };
+    })(),
+    reparto: (() => {
+      const porTipo = new Map<string, { sesiones: number; tss: number; minutos: number }>();
+      for (const a of activities) {
+        const d = String(a.start_date_local).slice(0, 10);
+        if (d < addDays(date, -27)) continue;
+        const tipo = /ride|bike|cycling/i.test(String(a.type ?? "")) ? "Bici"
+          : /weight|strength/i.test(String(a.type ?? "")) ? "Fuerza"
+          : /walk|hike/i.test(String(a.type ?? "")) ? "Caminar"
+          : /row/i.test(String(a.type ?? "")) ? "Remo" : String(a.type ?? "Otro");
+        const cur = porTipo.get(tipo) ?? { sesiones: 0, tss: 0, minutos: 0 };
+        cur.sesiones++; cur.tss += Math.round(num(a.icu_training_load) ?? 0); cur.minutos += Math.round(secs(a) / 60);
+        porTipo.set(tipo, cur);
+      }
+      return [...porTipo.entries()].map(([tipo, v]) => ({ tipo, ...v })).sort((a, b) => b.tss - a.tss);
+    })(),
     heatmap: Array.from({ length: 84 }, (_, i) => {
       const d = addDays(date, i - 83);
       const dayActs = activities.filter((a) => String(a.start_date_local).slice(0, 10) === d);
@@ -1386,7 +1452,7 @@ function page(): string {
   :root{color-scheme:dark;--bg:#060707;--card:#141516;--card2:#1a1b1c;--line:#2a2c2e;--text:#f5f5f0;--muted:#b9bbb5;--faint:#8b8e89;--accent:#f6b81e;--good:#8ed081;--teal:#35c4b5;--blue:#4ea8de;--purple:#b388ff;--orange:#f2994a;--bad:#eb5757}
   *{box-sizing:border-box}
   body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:.8rem 1rem 7rem;max-width:44rem;margin-inline:auto;font-size:15.5px;line-height:1.45;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
-  header{display:flex;align-items:center;gap:.7rem;background:#0e0f10;border:1px solid var(--line);border-radius:18px;padding:.75rem 1rem;margin-bottom:1rem}
+  header{display:flex;align-items:center;gap:.7rem;background:rgba(14,15,16,.92);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:18px;padding:.75rem 1rem;margin-bottom:.6rem;position:sticky;top:.6rem;z-index:40}
   header h1{font-size:1.15rem;margin:0;font-weight:800;letter-spacing:-.02em}
   header .sub{color:var(--faint);font-size:.75rem}
   header .spacer{flex:1}
@@ -1437,12 +1503,25 @@ function page(): string {
   .bodymap figure{margin:0;text-align:center}
   .bodymap figcaption{color:var(--faint);font-size:.72rem;text-transform:uppercase;letter-spacing:.14em;margin-top:.2rem}
   .bodymap svg{width:100%;max-width:205px;height:auto}
+  .bodymap .muscle{stroke:#060707;stroke-width:1.6;cursor:pointer;transition:filter .15s}
+  .bodymap .muscle:hover{filter:brightness(1.25)}
+  .bodymap .muscle.selected{stroke:#f6b81e;stroke-width:2.6;filter:brightness(1.2)}
+  .bodymap .neutral{fill:#232526;stroke:#060707;stroke-width:1.4}
   .muscle{cursor:pointer;stroke:#060707;stroke-width:1.6;transition:filter .15s}
   .muscle:hover,.muscle.selected{filter:brightness(1.4) drop-shadow(0 0 5px rgba(246,184,30,.55))}
   .neutral{fill:#232526;stroke:#060707;stroke-width:1.6}
   .heat-legend{display:flex;align-items:center;gap:.5rem;font-size:.75rem;color:var(--muted);margin-top:.5rem}
   .heat-legend .grad{flex:1;height:.5rem;border-radius:999px;background:linear-gradient(90deg,#2a2c2e,#4ea8de,#8ed081,#f6b81e,#f2994a,#eb5757)}
-  .subnav{display:flex;gap:.45rem;overflow-x:auto;padding:.1rem 0 .9rem;scrollbar-width:none}
+  .subnav{display:flex;gap:.45rem;overflow-x:auto;padding:.55rem .2rem .7rem;scrollbar-width:none;position:sticky;top:5.2rem;z-index:39;background:rgba(6,7,7,.92);backdrop-filter:blur(10px);border-radius:14px}
+  .module h2{position:sticky;top:4.4rem;z-index:39;background:rgba(6,7,7,.92);backdrop-filter:blur(10px);padding:.35rem .2rem .1rem;border-radius:10px}
+  details.actividad{border-bottom:1px solid #232526;padding:.55rem 0}
+  details.actividad summary{cursor:pointer;list-style:none}
+  details.actividad summary::-webkit-details-marker{display:none}
+  .estado{display:inline-block;padding:.12rem .55rem;border-radius:999px;font-size:.72rem;font-weight:800}
+  .estado.verde{background:#1d3320;color:#8ed081}
+  .estado.ambar{background:#3a2c10;color:#f6b81e}
+  .estado.rojo{background:#3a1414;color:#ff8a8a}
+  .estado.azul{background:#12283a;color:#7cc4ff}
   .subnav::-webkit-scrollbar{display:none}
   .subnav button{width:auto;white-space:nowrap;background:transparent;color:var(--muted);border:1px solid transparent;font-weight:600;font-size:.88rem;padding:.5rem 1rem;border-radius:999px;margin:0}
   .subnav button.active{background:#f5f5f0;color:#0a0b0c;border-color:#f5f5f0}
@@ -1491,6 +1570,47 @@ function page(): string {
     <div class="chart" id="chartCarga"></div><p class="muted" id="cargaFormula"></p>
   </div>
 
+  <div class="card">
+    <div class="muted">¿Cómo te encuentras?</div>
+    <div class="chips" id="sensacionChips">
+      <button data-sensacion="Bien">Bien</button>
+      <button data-sensacion="Cansado">Cansado</button>
+      <button data-sensacion="Enfermo">Enfermo</button>
+      <button data-sensacion="Lesión">Lesión</button>
+    </div>
+    <p class="muted" id="sensacionMsg"></p>
+  </div>
+  <div class="card">
+    <div class="muted">Tu semana</div>
+    <div class="big" id="semanaHoy">–</div>
+    <div class="macrobar"><i id="semanaHoyBarra" style="width:0%;background:#8ed081"></i></div>
+    <div class="calendario" id="calendarioHoy"></div>
+    <p class="muted"><span style="color:#eb5757">●</span> Bici · <span style="color:#d8c49a">●</span> Gimnasio · <span style="color:#8ed081">●</span> Casa · ○ Hecho</p>
+  </div>
+  <div class="card">
+    <div class="muted">Tu coach hoy</div>
+    <div id="recordatorios"></div>
+    <button class="secondary" id="irCoach">Hablar con el coach</button>
+  </div>
+  <div class="card">
+    <div class="muted">Combustible de hoy</div>
+    <div class="ring-wrap"><div id="anillosCombustible"></div><div id="combustibleTexto"></div></div>
+    <button class="secondary" id="irComida">Abrir el diario</button>
+  </div>
+  <div class="card">
+    <div class="muted">Hábitos de hoy · <span id="habitosHoyCuenta"></span></div>
+    <div id="habitosHoy"></div>
+  </div>
+  <div class="card">
+    <details>
+      <summary class="muted">Tu semana, competiciones y reglas</summary>
+      <div id="competiciones"></div>
+      <p><strong>Semana tipo:</strong> lunes descanso · martes cadencia y pierna · miércoles descanso · jueves rodaje Z2 y core · viernes descanso · sábado larga Z2 · domingo rodaje Z2.</p>
+      <p><strong>Reglas:</strong> salida antes de las 6:30 solo con frontal; días de serie sin otros entrenos; domingo bici sin gimnasio; fuerza martes y viernes según la semana; movilidad en casa.</p>
+      <p class="muted">Si estás cansado, baja a Z1-Z2. Enfermo o con lesión, descanso y avisa al coach. Con lluvia, rodillo o mover la larga. Con poco tiempo, recorta el rodaje, no el sueño. De viaje sin bici, caminar y movilidad.</p>
+    </details>
+  </div>
+
   </div>
 <div class="panel" id="panel-hoy-estado">
   <div class="card">
@@ -1510,6 +1630,10 @@ function page(): string {
 <div class="panel" id="panel-hoy-coach">
   <div class="card">
     <div class="muted">Coach personal</div>
+    <details class="actividad"><summary>Lo que recuerda de ti</summary>
+      <p class="muted">El coach guarda la conversación en tu base de datos y la usa en cada respuesta, junto a tus datos del día. Nada sale de tu Worker salvo la llamada al modelo de Cloudflare.</p>
+      <div id="coachMemoria"></div>
+    </details>
     <div class="chat" id="coachChat">
       <div class="msg coach">Soy tu coach. Veo tu recuperación, tu carga, tu comida, tu gimnasio y la cuenta atrás de la W300. Pregúntame qué hacer hoy o cómo ajustar la semana.</div>
     </div>
@@ -1585,6 +1709,15 @@ function page(): string {
   </div>
   <div class="card" data-cic-card="biblioteca">
     <div class="muted">Biblioteca de ciclismo</div>
+    <input type="text" id="biblioBuscar" placeholder="Buscar sesión…">
+    <div class="chips" id="biblioChips">
+      <button data-cat="Todas">Todas</button><button data-cat="Base">Base</button>
+      <button data-cat="Cadencia">Cadencia</button><button data-cat="Tempo">Tempo</button>
+      <button data-cat="Sweet spot">Sweet spot</button><button data-cat="Umbral">Umbral</button>
+      <button data-cat="VO2">VO2</button><button data-cat="Larga">Larga</button>
+      <button data-cat="Recuperación">Recuperación</button>
+    </div>
+    <div id="biblioLista"></div>
     <div class="chips">
       <button data-biblio="z2:90">Rodaje Z2 · 90 min</button>
       <button data-biblio="cadencia:60">Cadencia y técnica · 60 min</button>
@@ -1726,6 +1859,26 @@ function page(): string {
     <p class="muted">Fuerza está en su pantalla. Movilidad, caminar, monte y remo se leen de intervals.icu y su carga cuenta en el mapa de días, sin mezclarla con la fuerza.</p>
   </div>
   <div class="card">
+    <div class="muted">Movilidad · rutina de 12 minutos</div>
+    <div id="movilidadLista"></div>
+    <button class="secondary" id="movilidadHecha">Marcar movilidad hecha</button>
+    <p class="muted" id="movilidadMsg"></p>
+  </div>
+  <div class="card">
+    <div class="muted">Caminar y monte</div>
+    <p>45-90 min en Z1 con desnivel suave suma base sin castigar. No sustituye a la larga del sábado. Calzado cómodo e hidratos si pasa de la hora.</p>
+    <div class="muted">Remo</div>
+    <p>30-45 min suave, damper medio y técnica primero. Evítalo el día antes de series o de pierna dura.</p>
+  </div>
+  <div class="card">
+    <div class="muted">Calculadora de discos</div>
+    <div class="grid">
+      <div><label>Peso objetivo kg</label><input type="number" id="discosObjetivo" value="60" inputmode="decimal"></div>
+      <div><label>Barra kg</label><select id="discosBarra"><option>20</option><option>15</option><option>10</option></select></div>
+    </div>
+    <div id="discosResultado"></div>
+  </div>
+  <div class="card">
     <div class="muted">Mapa de días entrenados · 12 semanas</div>
     <div class="chart" id="chartHeatmap"></div>
   </div>
@@ -1812,6 +1965,12 @@ function page(): string {
   <div class="card">
     <div class="muted">Guía de combustible</div>
     <div id="guiaComida"></div>
+    <details class="actividad"><summary>Principios</summary><p>Proteína 1,8-2 g/kg cada día. Hidratos según el día: pocos en descanso, muchos en larga. El déficit, si lo hay, solo en días de descanso y nunca en semana de carga.</p></details>
+    <details class="actividad"><summary>Antes, durante y después de la larga</summary><p>Antes: hidratos 2-3 h antes. Durante: 60-90 g/h de hidratos, sodio 500-1.000 mg/h y líquido según calor. Después: proteína e hidratos en la primera hora.</p></details>
+    <details class="actividad"><summary>Hidratación</summary><p>Base diaria según tu objetivo de agua. En bici, 0,5-0,8 l/h según temperatura; en la W300, planifica bidones por tramo en Carrera.</p></details>
+    <details class="actividad"><summary>Equivalencias de proteína</summary><p>2 huevos 12 g · vaso de leche 8 g · yogur griego 15 g · lata de atún 25 g · pechuga de pollo 30 g · scoop de whey 24 g.</p></details>
+    <details class="actividad"><summary>Lista de compra base</summary><p>Huevos, yogur griego, leche, avena, arroz, pasta, patata, pollo, atún, fruta, verdura, aceite de oliva, frutos secos, geles y sales para la larga.</p></details>
+    <details class="actividad"><summary>Suplementos</summary><p>Creatina 3-5 g al día si te sienta bien. Cafeína solo por la mañana y planificada en carrera. Electrolitos en largas y calor. Evita productos milagro.</p></details>
     <p class="muted">La guía se calcula con tus objetivos actuales. En salidas largas practica los hidratos por hora que luego usarás en carrera y registra la tolerancia en el módulo Carrera.</p>
   </div>
   </div>
@@ -1826,6 +1985,15 @@ function page(): string {
     <div class="kpis" id="raceKpis"></div>
     <div id="raceResumen"></div>
     <p class="warn" id="raceNota"></p>
+    <div class="muted" style="margin-top:1rem">Fases hasta la carrera</div>
+    <div class="chips" id="fasesCarrera">
+      <button data-fase="Base 1">Base 1</button><button data-fase="Base 2">Base 2</button>
+      <button data-fase="Construcción">Construcción</button><button data-fase="Específico">Específico</button>
+      <button data-fase="Afinar">Afinar</button><button data-fase="Carrera">Carrera</button>
+    </div>
+    <p class="muted" id="faseTexto"></p>
+    <div class="muted" style="margin-top:1rem">Qué te falta</div>
+    <div id="queTeFalta"></div>
     <details><summary class="muted">Editar datos de carrera</summary>
       <div class="grid">
         <div><label>Fecha</label><input type="date" id="raceDate"></div>
@@ -1852,6 +2020,13 @@ function page(): string {
     <div id="raceEscenarios"></div>
     <div class="muted" style="margin-top:1rem">Tiempos de paso objetivo</div>
     <div id="raceSplits"></div>
+    <div class="muted" style="margin-top:1rem">Simulador de la noche</div>
+    <label>Velocidad media km/h <span id="simVelVal"></span></label>
+    <input type="range" id="simVel" min="14" max="30" step="0.5" value="21">
+    <label>Paradas totales minutos <span id="simParadasVal"></span></label>
+    <input type="range" id="simParadas" min="0" max="180" step="10" value="60">
+    <div id="simNoche"></div>
+    <p class="muted">Sin GPX todavía: el simulador usa distancia y salida de tus datos de carrera. Cuando tengas el recorrido oficial, súbelo aquí y verás mapa y perfil.</p>
   </div>
   </div>
 <div class="panel" id="panel-carrera-avituallamiento">
@@ -1909,7 +2084,24 @@ function page(): string {
     <div id="curvaPotencia"></div>
     <p class="muted">Mejores valores registrados en tus salidas de intervals.icu. Si un campo no viene de la fuente, se muestra vacío, no inventado.</p>
   </div>
-</div>
+<div class="panel" id="panel-datos-extra" style="display:none"></div>
+<div class="card" data-datos-rendimiento>
+    <div class="muted">Más indicadores</div>
+    <div id="indicadores"></div>
+  </div>
+  <div class="card">
+    <div class="muted">Comparar periodos · 4 semanas contra las 4 anteriores</div>
+    <div id="comparar"></div>
+  </div>
+  <div class="card">
+    <div class="muted">Reparto por deporte · 4 semanas</div>
+    <div class="chart" id="chartReparto"></div>
+    <div id="reparto"></div>
+  </div>
+  <div class="card">
+    <div class="muted">Tus 4 focos</div>
+    <div id="focos"></div>
+  </div>
 <div class="panel" id="panel-datos-cuerpo">
   <div class="card">
     <div class="muted">Cuerpo</div>
@@ -1958,6 +2150,23 @@ function page(): string {
     <div id="fuentes"></div>
     <p><a href="/api/export">Descargar copia de tus datos (JSON)</a> · <a href="/notificaciones">Notificaciones</a></p>
   </div>
+  <div class="card">
+    <div class="muted">Notificaciones</div>
+    <p>Recuperación 07:30, alerta si sale de tu rango, entreno de mañana 20:00 y revisión semanal domingo 18:00.</p>
+    <p><a href="/notificaciones">Activar o probar notificaciones en este dispositivo</a></p>
+  </div>
+  <div class="card">
+    <details class="actividad"><summary>Usar como app móvil</summary>
+      <p>En Android, abre esta página en Chrome y elige «Añadir a pantalla de inicio». En iPhone, Compartir y «Añadir a pantalla de inicio». Queda como app, con su icono y sin barra del navegador.</p>
+    </details>
+    <details class="actividad"><summary>Cómo medir</summary>
+      <p><strong>Peso:</strong> por la mañana, tras ir al baño, misma báscula. <strong>FTP:</strong> test de 20 min o rampa, descansado. <strong>Pulso en reposo y VFC:</strong> al despertar, antes de levantarte, como los da Garmin. <strong>Comida:</strong> pesa al principio; la foto estima, la báscula manda.</p>
+    </details>
+    <details class="actividad"><summary>Diagnóstico</summary>
+      <div id="diagnostico"></div>
+    </details>
+  </div>
+
   </div>
   
   </section>
@@ -2047,7 +2256,7 @@ async function cargar(){
   $("datosKpis").innerHTML =
     '<div class="kpi"><b>' + (c ? c.ctl : "–") + '</b><span>Fitness CTL</span></div>' +
     '<div class="kpi"><b>' + (c ? c.atl : "–") + '</b><span>Fatiga ATL</span></div>' +
-    '<div class="kpi"><b>' + (c ? c.tsb : "–") + '</b><span>Forma TSB</span></div>' +
+    '<div class="kpi"><b style="color:' + (c ? (c.tsb >= 5 ? "#8ed081" : c.tsb >= -10 ? "#f6b81e" : "#eb5757") : "inherit") + '">' + (c ? c.tsb : "–") + '</b><span>Forma TSB</span></div>' +
     '<div class="kpi"><b>' + (f.vigente_w || "–") + ' W</b><span>FTP</span></div>' +
     '<div class="kpi"><b>' + (f.eftp_intervals_w || "–") + ' W</b><span>eFTP</span></div>' +
     '<div class="kpi"><b>' + (d.peso ? d.peso.kg + " kg" : "–") + '</b><span>Peso</span></div>';
@@ -2121,6 +2330,30 @@ async function cargarDiario(){
       return { label: x.fecha.slice(8), value: x.kcal, color: x.kcal >= d.objetivo.kcal * 0.9 ? "#52d273" : "#ffb454" };
     }), "Kcal últimos 14 días");
   }
+  anillos($("anillosCombustible"), [
+    { valor: d.totales.kcal, objetivo: d.objetivo.kcal, color: "#f5f5f0" },
+    { valor: d.totales.carbs_g, objetivo: d.objetivo.carbs_g, color: "#d8c49a" },
+    { valor: d.totales.protein_g, objetivo: d.objetivo.protein_g, color: "#4ea8de" },
+    { valor: d.totales.fat_g, objetivo: d.objetivo.fat_g, color: "#b388ff" },
+  ]);
+  $("combustibleTexto").innerHTML =
+    fila("Kcal", d.totales.kcal + " / " + d.objetivo.kcal) +
+    fila("Hidratos", d.totales.carbs_g + " / " + d.objetivo.carbs_g + " g") +
+    fila("Proteína", d.totales.protein_g + " / " + d.objetivo.protein_g + " g") +
+    fila("Grasa", d.totales.fat_g + " / " + d.objetivo.fat_g + " g") +
+    fila("Agua", (d.agua.ml / 1000) + " / " + (d.agua.objetivo_ml / 1000) + " l");
+  $("habitosHoyCuenta").textContent = d.habitos.filter(function(h){ return h.done; }).length + " de " + d.habitos.length;
+  $("habitosHoy").innerHTML = d.habitos.map(function(h){
+    return '<label class="row"><span>' + h.habit + '</span><input type="checkbox" style="width:auto" data-habito-hoy="' +
+      h.habit.replace(/"/g, "&quot;") + '"' + (h.done ? " checked" : "") + "></label>";
+  }).join("");
+  document.querySelectorAll("[data-habito-hoy]").forEach(function(cb){
+    cb.onchange = async function(){
+      await fetch("/api/habito", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ habit: cb.getAttribute("data-habito-hoy"), done: cb.checked }) });
+      cargarDiario();
+    };
+  });
   $("guiaComida").innerHTML =
     fila("Descanso", d.objetivo.base_descanso_kcal + " kcal") +
     fila("Con entreno", "base + gasto real del día") +
@@ -2499,28 +2732,30 @@ function ring(el, score){
 }
 
 function pintarPlan(d){
-  var hoy = new Date();
-  var carrera = new Date(d.fecha + "T12:00:00");
-  var semanas = Math.max(1, Math.ceil((carrera - hoy) / (7 * 86400000)));
-  var filas = [];
-  for (var i = 0; i < semanas; i++) {
-    var restantes = semanas - i;
-    var fase = restantes <= 1 ? "Semana de carrera" : restantes <= 6 ? "Específico" : restantes <= 14 ? "Construcción" : "Base";
-    var progreso = semanas <= 1 ? 1 : i / (semanas - 1);
-    var horas = 6 + progreso * 7;
-    if ((i + 1) % 4 === 0 && restantes > 1) horas *= 0.62;
-    if (restantes === 1) horas = 3;
-    if (restantes === 2) horas *= 0.7;
-    var lunes = new Date(hoy.getTime() + i * 7 * 86400000);
-    filas.push({ semana: i + 1, fecha: lunes.toISOString().slice(0, 10), fase: fase, horas: Math.round(horas * 10) / 10 });
-  }
+  // Plan de 25 semanas de tu app original, auditado el 16 dic 2026.
+  var plan = [
+    ["2026-11-30","Base 1",7.3],["2026-12-07","Base 1",7.5],["2026-12-14","Base 1",7.8],
+    ["2026-12-21","Base 1 · descarga",4.3],["2026-12-28","Base 1",8.3],["2027-01-04","Base 2",8.6],
+    ["2027-01-11","Base 2",8.4],["2027-01-18","Base 2 · descarga",4.5],["2027-01-25","Base 2",9.0],
+    ["2027-02-01","Base 2",9.2],["2027-02-08","Base 2",9.4],["2027-02-15","Construcción · descarga",4.6],
+    ["2027-02-22","Construcción",9.6],["2027-03-01","Construcción",9.8],["2027-03-08","Construcción",9.4],
+    ["2027-03-15","Construcción · descarga",4.8],["2027-03-22","Construcción",10.0],
+    ["2027-03-29","Específico",9.6],["2027-04-05","Específico · pico",11.0],["2027-04-12","Específico",8.6],
+    ["2027-04-19","Específico",10.2],["2027-04-26","Específico",9.0],["2027-05-03","Afinar",7.4],
+    ["2027-05-10","Afinar",5.4],["2027-05-17","Semana de carrera",3.0],
+  ];
+  var hoyStr = new Date().toISOString().slice(0, 10);
+  var filas = plan.map(function(s, i){
+    return { semana: i + 1, fecha: s[0], fase: s[1], horas: s[2],
+      actual: hoyStr >= s[0] && (i === plan.length - 1 || hoyStr < plan[i + 1][0]) };
+  });
   barChart($("chartPlan"), filas.map(function(f){
     return { label: "S" + f.semana, value: f.horas,
-      color: f.fase === "Base" ? "#4ea8de" : f.fase === "Construcción" ? "#8ed081" : f.fase === "Específico" ? "#f6b81e" : "#eb5757" };
+      color: f.actual ? "#f6b81e" : f.fase.indexOf("Base") === 0 ? "#4ea8de" : f.fase.indexOf("Construcción") === 0 ? "#8ed081" : f.fase.indexOf("Específico") === 0 ? "#f2994a" : "#eb5757" };
   }), "Horas por semana");
   $("planSemanas").innerHTML = filas.map(function(f){
-    return fila("Semana " + f.semana + " · " + f.fecha, f.horas + " h") +
-      '<div class="muted">' + f.fase + ((f.semana % 4 === 0 && f.fase !== "Semana de carrera") ? " · descarga" : "") + "</div>";
+    return fila((f.actual ? "▶ " : "") + "Semana " + f.semana + " · " + f.fecha, f.horas + " h") +
+      '<div class="muted">' + f.fase + (f.actual ? " · semana actual" : "") + "</div>";
   }).join("");
 }
 
@@ -2549,6 +2784,8 @@ async function cargarEntreno(){
     return fila(dia.fecha.slice(8) + "/" + dia.fecha.slice(5, 7) + (dia.futuro ? " · futuro" : ""), hecho || (dia.futuro ? plan : "—")) +
       '<div class="muted">Plan: ' + plan + "</div>";
   }).join("");
+  $("semanaHoy").textContent = s.realizado_h + " de " + s.planificado_h + " h de bici";
+  $("semanaHoyBarra").style.width = (s.planificado_h > 0 ? Math.min(100, s.realizado_h / s.planificado_h * 100) : 0) + "%";
   $("calendarioSemana").innerHTML = s.dias.map(function(dia, i){
     var hecho = dia.realizado.reduce(function(a, e){ return a + e.minutos; }, 0);
     var plan = dia.planificado.reduce(function(a, e){ return a + e.minutos; }, 0);
@@ -2557,6 +2794,7 @@ async function cargarEntreno(){
       diasSemana[i] + "<b>" + dia.fecha.slice(8) + "</b>" +
       (hecho ? hecho + " min" : plan ? plan + " min plan" : "Descanso") + "</div>";
   }).join("");
+  $("calendarioHoy").innerHTML = $("calendarioSemana").innerHTML;
   if (d.heatmap) {
     $("chartHeatmap").innerHTML = '<div class="heatmap">' + d.heatmap.map(function(h){
       var color = h.minutos === 0 ? "#1a1b1c" : h.minutos < 45 ? "#2e5e3a" : h.minutos < 90 ? "#4c9a5f" : h.minutos < 180 ? "#8ed081" : "#f6b81e";
@@ -2582,6 +2820,7 @@ async function cargarEntreno(){
       return { label: w.semana.slice(8) + "/" + w.semana.slice(5, 7), value: w.horas, color: "#8ed081" };
     }), "Horas por semana");
   }
+  pintarDatosExtra(d);
   window.__actividades = d;
   pintarActividades("todas");
   if (!s.planificado_h) {
@@ -2620,16 +2859,35 @@ async function cargarEntreno(){
     : '<p class="muted">Sin salidas de 2 h o más en las últimas 6 semanas.</p>';
 
   barChart($("chartTss"), d.recientes.slice(0, 8).reverse().map(function(a){
-    return { label: a.fecha.slice(8) + "/" + a.fecha.slice(5, 7), value: a.tss, color: "#4cc2ff" };
+    return { label: a.fecha.slice(8) + "/" + a.fecha.slice(5, 7), value: a.tss,
+      color: a.tss >= 200 ? "#eb5757" : a.tss >= 120 ? "#f6b81e" : a.tss >= 60 ? "#8ed081" : "#4ea8de" };
   }), "TSS por salida");
+  function chipEstado(texto, clase){ return '<span class="estado ' + clase + '">' + texto + "</span> "; }
   $("recientes").innerHTML = d.recientes.map(function(a){
-    return fila(a.fecha.slice(8) + "/" + a.fecha.slice(5, 7) + " · " + a.nombre, a.tss + " TSS") +
-      '<div class="muted">' + a.minutos + " min" + (a.km ? " · " + a.km + " km" : "") +
-      (a.desnivel_m ? " · " + a.desnivel_m + " m+" : "") +
-      (a.np ? " · NP " + a.np + " W" : "") + (a.potencia_media ? " · media " + a.potencia_media + " W" : "") +
-      (a.if ? " · IF " + a.if : "") + (a.fc_media ? " · FC " + a.fc_media : "") +
-      (a.cadencia ? " · " + a.cadencia + " rpm" : "") +
-      (a.desacoplamiento_pct != null ? " · desac. " + a.desacoplamiento_pct + "%" : "") + "</div>";
+    var chips = "";
+    if (a.if != null) chips += chipEstado("IF " + a.if, a.if >= 0.9 ? "rojo" : a.if >= 0.75 ? "ambar" : "verde");
+    if (a.desacoplamiento_pct != null) chips += chipEstado("Desac. " + a.desacoplamiento_pct + "%",
+      a.desacoplamiento_pct <= 5 ? "verde" : a.desacoplamiento_pct <= 10 ? "ambar" : "rojo");
+    if (a.variabilidad != null) chips += chipEstado("VI " + a.variabilidad, a.variabilidad <= 1.05 ? "verde" : a.variabilidad <= 1.15 ? "ambar" : "rojo");
+    var zonas = a.zonas_pct ? '<div class="stacked">' + a.zonas_pct.map(function(pct, i){
+      return '<i style="width:' + pct + '%;background:' + ["#4ea8de", "#8ed081", "#ffd166", "#f6b81e", "#eb5757", "#b388ff"][i] + '"></i>';
+    }).join("") + '</div><div class="muted">' + a.zonas_pct.map(function(pct, i){ return "Z" + (i + 1) + " " + pct + "%"; }).join(" · ") + "</div>" : "";
+    return '<details class="actividad"><summary>' +
+      fila(a.fecha.slice(8) + "/" + a.fecha.slice(5, 7) + " · " + a.nombre, a.tss + " TSS") +
+      '<div class="muted">' + Math.floor(a.minutos / 60) + " h " + (a.minutos % 60) + " min" +
+      (a.km ? " · " + a.km + " km" : "") + (a.desnivel_m ? " · " + a.desnivel_m + " m+" : "") +
+      (a.velocidad_kmh ? " · " + a.velocidad_kmh + " km/h" : "") + "</div>" +
+      '<div style="margin:.35rem 0">' + chips + '</div></summary>' +
+      fila("Potencia media", a.potencia_media ? a.potencia_media + " W" : "–") +
+      fila("NP", a.np ? a.np + " W" : "–") +
+      fila("Potencia máxima", a.potencia_max ? a.potencia_max + " W" : "–") +
+      fila("FC media / máxima", (a.fc_media || "–") + " / " + (a.fc_max || "–") + " ppm") +
+      fila("Cadencia", a.cadencia ? a.cadencia + " rpm" : "–") +
+      fila("Trabajo", a.trabajo_kj ? a.trabajo_kj + " kJ" : "–") +
+      fila("Calorías", a.calorias ? a.calorias + " kcal" : "–") +
+      fila("Eficiencia", a.eficiencia != null ? a.eficiencia : "–") +
+      fila("Temperatura", a.temperatura != null ? a.temperatura + " °C" : "–") +
+      zonas + "</details>";
   }).join("");
 }
 
@@ -2670,6 +2928,11 @@ async function cargarCarrera(){
     $("raceSplits").innerHTML = filas.join("");
   })();
   pintarPlan(d);
+  window.__raceDist = d.distancia_km;
+  $("queTeFalta").innerHTML =
+    fila("Distancia objetivo", d.distancia_km + " km · " + d.desnivel_m + " m+") +
+    fila("Tiempo objetivo", d.objetivo_horas + " h") +
+    '<p class="muted">CTL, salida más larga y cadencia se comparan en Datos y en tus 4 focos. Cuando subas el GPX oficial, aquí verás puertos y tramos.</p>';
   $("headerDays").textContent = d.dias_restantes + " días";
   $("raceKpis").innerHTML =
     '<div class="kpi"><b>' + d.distancia_km + ' km</b><span>Distancia</span></div>' +
@@ -2842,6 +3105,215 @@ document.querySelectorAll("[data-filtro]").forEach(function(b){
   b.onclick = function(){ pintarActividades(b.getAttribute("data-filtro")); };
 });
 
+
+// --- Hoy completo ---
+function anillos(el, items){
+  var R = 58;
+  var circulos = items.map(function(it, i){
+    var r = R - i * 13, C = 2 * Math.PI * r;
+    var pct = it.objetivo > 0 ? Math.min(1, it.valor / it.objetivo) : 0;
+    return '<circle cx="70" cy="70" r="' + r + '" fill="none" stroke="#1a1b1c" stroke-width="9"/>' +
+      '<circle cx="70" cy="70" r="' + r + '" fill="none" stroke="' + it.color + '" stroke-width="9" stroke-linecap="round" stroke-dasharray="' +
+      (C * pct) + " " + C + '" transform="rotate(-90 70 70)"/>';
+  }).join("");
+  el.innerHTML = '<svg viewBox="0 0 140 140" style="width:128px;height:128px">' + circulos + "</svg>";
+}
+document.querySelectorAll("[data-sensacion]").forEach(function(b){
+  b.onclick = async function(){
+    var s = b.getAttribute("data-sensacion");
+    var r = await postJson("/api/subjetivo", { nota: "Sensación: " + s, enfermedad: s === "Enfermo" ? "Sí" : "" });
+    $("sensacionMsg").textContent = r.ok ? "Guardado: " + b.getAttribute("data-sensacion") + ". El coach lo tendrá en cuenta." : "No se pudo guardar.";
+  };
+});
+$("diagnostico").innerHTML =
+  fila("App", "The Wolf Race propia en Cloudflare") +
+  fila("Datos", "D1 tuya, exportación JSON completa") +
+  fila("Fuentes", "intervals.icu y Garmin vía intervals.icu") +
+  fila("Coach", "Llama 3.3 70B con memoria en tu base de datos");
+$("irCoach").onclick = function(){ document.querySelector('[data-sub="hoy:coach"]').click(); };
+$("irComida").onclick = function(){ document.querySelector('[data-mod="comida"]').click(); };
+(function(){
+  var comps = [
+    { nombre: "The Wolf Race", fecha: "2027-05-21", km: 300, desnivel: 4000 },
+    { nombre: "Vuelta a León BTT", fecha: "2027-10-02", km: 140, desnivel: 2300 },
+    { nombre: "Geobike", fecha: "2027-11-14", km: 90, desnivel: 1500 },
+  ];
+  $("competiciones").innerHTML = comps.map(function(c){
+    var dias = Math.ceil((new Date(c.fecha + "T12:00:00") - new Date()) / 86400000);
+    return fila(c.nombre + " · " + c.fecha, dias + " días") +
+      '<div class="muted">' + c.km + " km · " + c.desnivel + " m+</div>";
+  }).join("");
+  var recs = [
+    ["Dormir para asimilar", "7,5-9 h, cena 2-3 h antes de acostarte y cafeína solo por la mañana."],
+    ["Proteína en cada comida", "2 huevos 12 g · leche 8 g · yogur griego 15 g · atún 25 g · pollo 30 g."],
+    ["En los rodajes, suave de verdad", "Z2 en tu rango de vatios y pulso contenido; si te pasas, deja de ser base."],
+    ["Cadencia alta", "Objetivo 80-85 rpm en los rodajes; bloques de cadencia el martes."],
+    ["Larga del sábado", "Con desnivel e hidratos practicados como en carrera, 60-90 g/h."],
+  ];
+  $("recordatorios").innerHTML = recs.map(function(r){
+    return '<details class="actividad"><summary>' + fila(r[0], "▾") + '</summary><p class="muted">' + r[1] + "</p></details>";
+  }).join("");
+})();
+
+
+// --- Biblioteca completa ---
+(function(){
+  var sesiones = [
+    ["Rodaje Z2 60","Base",60,"z2"],["Rodaje Z2 75","Base",75,"z2"],["Rodaje Z2 90","Base",90,"z2"],
+    ["Rodaje Z2 120","Base",120,"z2"],["Z2 con cadencia","Cadencia",75,"cadencia"],
+    ["Cadencia 95 rpm","Cadencia",60,"cadencia"],["Cadencia pirámide","Cadencia",70,"cadencia"],
+    ["Tempo 2×15","Tempo",75,"sweetspot"],["Tempo 3×12","Tempo",80,"sweetspot"],
+    ["Sweet spot 2×15","Sweet spot",75,"sweetspot"],["Sweet spot 3×12","Sweet spot",85,"sweetspot"],
+    ["Sweet spot 2×20","Sweet spot",90,"sweetspot"],["Umbral 2×10","Umbral",70,"sweetspot"],
+    ["Umbral 3×8","Umbral",75,"sweetspot"],["VO2 5×3","VO2",65,"sweetspot"],["VO2 6×2","VO2",60,"sweetspot"],
+    ["Larga Z2 3 h","Larga",180,"larga"],["Larga Z2 4 h","Larga",240,"larga"],["Larga Z2 5 h","Larga",300,"larga"],
+    ["Larga con desnivel","Larga",210,"larga"],["Larga nocturna","Larga",240,"larga"],
+    ["Recuperación 45","Recuperación",45,"z2"],["Test FTP 20 min","Umbral",60,"sweetspot"],
+    ["Fuerza en bici baja cadencia","Cadencia",70,"cadencia"],["Sprints 8×15 s","VO2",60,"cadencia"],
+    ["Over-unders","Umbral",80,"sweetspot"],["Simulación carrera 6 h","Larga",360,"larga"],
+    ["Rodaje Z2 con core","Base",90,"z2"],["Tempo progresivo","Tempo",90,"sweetspot"],
+    ["Sweet spot + cadencia","Sweet spot",80,"sweetspot"],
+  ];
+  var cat = "Todas";
+  function pintar(){
+    var q = ($("biblioBuscar").value || "").toLowerCase();
+    $("biblioLista").innerHTML = sesiones
+      .filter(function(s){ return (cat === "Todas" || s[1] === cat) && s[0].toLowerCase().indexOf(q) >= 0; })
+      .map(function(s){
+        var tss = Math.round(s[2] * (s[1] === "Recuperación" ? 0.5 : s[1] === "Base" || s[1] === "Larga" ? 0.75 : 1.0));
+        return '<details class="actividad"><summary>' + fila(s[0], s[2] + " min · TSS ~" + tss) +
+          '<div class="muted">' + s[1] + '</div></summary>' +
+          '<p class="muted">Bloques por %FTP al enviarla. En salidas de más de 90 min, hidratos 60-90 g/h y sodio; en rodajes suaves, agua y comida normal después.</p>' +
+          '<button class="secondary" data-biblio="' + s[3] + ":" + s[2] + '">Preparar para Garmin</button></details>';
+      }).join("") || '<p class="muted">Sin sesiones con ese filtro.</p>';
+    document.querySelectorAll("#biblioLista [data-biblio]").forEach(function(b){
+      b.onclick = function(){
+        var partes = b.getAttribute("data-biblio").split(":");
+        $("garminPreset").value = partes[0];
+        $("garminMinutes").value = partes[1];
+        document.querySelector('[data-sub="entreno:semana"]').click();
+        $("garminMsg").textContent = "Sesión preparada. Elige la fecha y pulsa Enviar al Garmin.";
+      };
+    });
+  }
+  $("biblioBuscar").addEventListener("input", pintar);
+  document.querySelectorAll("#biblioChips button").forEach(function(b){
+    b.onclick = function(){ cat = b.getAttribute("data-cat"); pintar(); };
+  });
+  pintar();
+})();
+
+
+// --- Datos completo ---
+function pintarDatosExtra(d){
+  var ind = d.indicadores || {};
+  function chip(v, ok, warn){ return v == null ? "–" : v + ' <span class="estado ' + (ok ? "verde" : warn ? "ambar" : "rojo") + '">' + (ok ? "bien" : warn ? "atención" : "alto") + "</span>"; }
+  $("indicadores").innerHTML =
+    fila("ACWR carga aguda/crónica", chip(ind.acwr, ind.acwr >= 0.8 && ind.acwr <= 1.3, ind.acwr < 0.8 || ind.acwr <= 1.5)) +
+    fila("Monotonía", chip(ind.monotonia, ind.monotonia < 1.5, ind.monotonia < 2)) +
+    fila("Strain", ind.strain == null ? "–" : ind.strain) +
+    fila("TSS últimos 7 días", ind.tss_7d == null ? "–" : ind.tss_7d) +
+    '<p class="muted">ACWR sano 0,8-1,3. Monotonía alta con carga alta es la combinación que lesiona.</p>';
+  if (d.comparar) {
+    var a = d.comparar.actual, b = d.comparar.anterior;
+    var filas = [["Sesiones", a.sesiones, b.sesiones], ["Horas", a.horas, b.horas], ["Km", a.km, b.km],
+      ["Desnivel m", a.desnivel, b.desnivel], ["TSS", a.tss, b.tss], ["NP medio W", a.np, b.np],
+      ["Cadencia rpm", a.cadencia, b.cadencia], ["FC media", a.fc, b.fc]];
+    $("comparar").innerHTML = filas.map(function(f){
+      var cambio = (f[1] != null && f[2]) ? Math.round((f[1] - f[2]) / f[2] * 100) : null;
+      var flecha = cambio == null ? "" : cambio > 2 ? "▲" : cambio < -2 ? "▼" : "=";
+      var color = cambio == null ? "#8b8e89" : cambio > 2 ? "#8ed081" : cambio < -2 ? "#f6b81e" : "#8b8e89";
+      return fila(f[0], (f[1] == null ? "–" : f[1]) + " vs " + (f[2] == null ? "–" : f[2]) +
+        ' <span style="color:' + color + ';font-weight:800">' + flecha + (cambio == null ? "" : " " + cambio + "%") + "</span>");
+    }).join("");
+  }
+  if (d.reparto && d.reparto.length) {
+    var colores = ["#eb5757", "#d8c49a", "#8ed081", "#4ea8de", "#b388ff", "#f2994a"];
+    donut($("chartReparto"), d.reparto.map(function(r, i){
+      return { name: r.tipo, value: r.tss, color: colores[i % colores.length] };
+    }), "TSS");
+    $("reparto").innerHTML = d.reparto.map(function(r){
+      return fila(r.tipo, r.sesiones + " ses · " + Math.floor(r.minutos / 60) + " h " + (r.minutos % 60) + " min · TSS " + r.tss);
+    }).join("");
+  }
+  var horasSem = d.horas_4_semanas ? d.horas_4_semanas.reduce(function(s, w){ return s + w.horas; }, 0) / 4 : 0;
+  function foco(nombre, texto, pct, color){
+    return '<div style="border-left:3px solid ' + color + ';padding-left:.8rem;margin:.8rem 0">' +
+      "<strong>" + nombre + '</strong><div class="muted">' + texto + '</div>' +
+      '<div class="macrobar"><i style="width:' + Math.min(100, pct) + '%;background:' + color + '"></i></div></div>';
+  }
+  $("focos").innerHTML =
+    foco("1 · Volumen", horasSem.toFixed(1) + " h/sem de bici, objetivo 8-10 h", horasSem / 9 * 100, horasSem >= 8 ? "#8ed081" : "#f6b81e") +
+    foco("2 · Intensidad", d.intensidad ? d.intensidad.z1_z2_pct + "% en Z1-Z2, objetivo 80%" : "Sin datos de zonas esta semana",
+      d.intensidad ? d.intensidad.z1_z2_pct : 0, d.intensidad && d.intensidad.z1_z2_pct >= 75 ? "#8ed081" : "#eb5757") +
+    foco("3 · Cadencia", d.cadencia_media ? d.cadencia_media + " rpm de media, objetivo 80-85" : "Sin cadencia registrada",
+      d.cadencia_media ? d.cadencia_media / 82 * 100 : 0, d.cadencia_media >= 80 ? "#8ed081" : "#eb5757") +
+    foco("4 · Recuperación", "Mira el anillo de Hoy: VFC, pulso y sueño contra tu normal de 28 días", 70, "#4ea8de");
+}
+
+
+// --- Movilidad, discos, fases y simulador ---
+(function(){
+  var ejercicios = ["Cadera 90/90 · 2 min", "Gato-vaca · 1 min", "Rotación torácica · 2 min",
+    "Tobillo contra pared · 2 min", "Isquios con banda · 2 min", "Respiración 4-6 · 3 min"];
+  $("movilidadLista").innerHTML = ejercicios.map(function(e){
+    return '<label class="row"><span>' + e + '</span><input type="checkbox" style="width:auto"></label>';
+  }).join("");
+  $("movilidadHecha").onclick = async function(){
+    await fetch("/api/habito", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ habit: "Movilidad 10 minutos", done: true }) });
+    $("movilidadMsg").textContent = "Movilidad registrada en tus hábitos de hoy.";
+    cargarDiario();
+  };
+  function discos(){
+    var objetivo = Number($("discosObjetivo").value) || 0;
+    var barra = Number($("discosBarra").value) || 20;
+    var porLado = (objetivo - barra) / 2;
+    var discosDisp = [25, 20, 15, 10, 5, 2.5, 1.25];
+    var resto = porLado, lista = [];
+    discosDisp.forEach(function(d){ while (resto >= d - 0.001) { lista.push(d); resto -= d; } });
+    $("discosResultado").innerHTML = porLado < 0
+      ? '<p class="warn">El objetivo es menor que la barra.</p>'
+      : fila("Por lado", lista.length ? lista.join(" + ") + " kg" : "solo barra") +
+        (resto > 0.01 ? '<p class="muted">Faltan ' + resto.toFixed(2) + " kg por lado con discos estándar.</p>" : "");
+  }
+  $("discosObjetivo").addEventListener("input", discos);
+  $("discosBarra").addEventListener("change", discos);
+  discos();
+  var fases = {
+    "Base 1": "Base aeróbica y cadencia. Rodajes Z2, larga progresiva y fuerza A/B.",
+    "Base 2": "Más volumen y primer sweet spot. La larga crece y se practica comer en bici.",
+    "Construcción": "Tempo y umbral con cabeza. Sube el CTL sin romper la recuperación.",
+    "Específico": "Largas de 7-9 h, salida nocturna y simulación de avituallamiento como en carrera.",
+    "Afinar": "Baja el volumen, mantén la intensidad. Llegar fresco vale más que un entreno más.",
+    "Carrera": "Semana de la prueba: dormir, hidratos, material revisado y salida tranquila.",
+  };
+  document.querySelectorAll("#fasesCarrera button").forEach(function(b){
+    b.onclick = function(){ $("faseTexto").textContent = fases[b.getAttribute("data-fase")]; };
+  });
+  $("faseTexto").textContent = fases["Base 1"];
+  function simulador(){
+    var vel = Number($("simVel").value), paradas = Number($("simParadas").value);
+    $("simVelVal").textContent = vel + " km/h";
+    $("simParadasVal").textContent = paradas + " min";
+    var distancia = window.__raceDist || 310.7;
+    var salidaMin = 22 * 60;
+    var totalMin = distancia / vel * 60 + paradas;
+    var meta = salidaMin + totalMin;
+    var amanecer = 7 * 60 + 30; // aproximado en mayo, editable con datos oficiales
+    var kmAmanecer = Math.max(0, (amanecer + 24 * 60 - salidaMin - paradas / 2) / 60 * vel);
+    function hora(min){ return String(Math.floor(min / 60) % 24).padStart(2, "0") + ":" + String(Math.round(min % 60)).padStart(2, "0"); }
+    $("simNoche").innerHTML =
+      fila("Tiempo total estimado", Math.floor(totalMin / 60) + " h " + Math.round(totalMin % 60) + " min") +
+      fila("Hora de meta", hora(meta)) +
+      fila("Km al amanecer aprox.", Math.min(Math.round(kmAmanecer), Math.round(distancia)) + " km") +
+      fila("Horas de frontal", Math.min(9.5, totalMin / 60).toFixed(1) + " h con luz de sobra en la mochila");
+  }
+  $("simVel").addEventListener("input", simulador);
+  $("simParadas").addEventListener("input", simulador);
+  simulador();
+})();
+
 // --- Coach ---
 async function preguntarCoach(texto){
   if (!texto.trim()) return;
@@ -2855,6 +3327,11 @@ async function preguntarCoach(texto){
   $("coachSource").textContent = r.ok ? r.data.fuente : "";
   thinking.scrollIntoView({ behavior: "smooth", block: "end" });
 }
+fetch("/api/coach/historial").then(function(r){ return r.json(); }).then(function(d){
+  $("coachMemoria").innerHTML = d.mensajes && d.mensajes.length
+    ? fila("Mensajes guardados", d.mensajes.length) + fila("Último tema", d.mensajes[d.mensajes.length - 1].content.slice(0, 90) + "…")
+    : '<p class="muted">Todavía sin conversación guardada.</p>';
+}).catch(function(){});
 fetch("/api/coach/historial").then(function(r){ return r.json(); }).then(function(d){
   if (d.mensajes && d.mensajes.length) {
     $("coachChat").innerHTML = d.mensajes.map(function(m){
